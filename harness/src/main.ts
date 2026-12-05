@@ -2,9 +2,11 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { createRegistry, defineDoc, defineExtension, Harness, type TaskId } from "@earendil-works/pi-durable";
+import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { configure, createRegistry, defineDoc, defineExtension, Harness, type TaskId } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { MacResult, PlaylistLoop } from "./playlist-loop.ts";
+import { INSTRUCTIONS, MAX_TURNS, MODEL, THINKING, Triage } from "./triage.ts";
 
 const MINUTE_MS = 60_000;
 const MAX_BODY_BYTES = 16_384;
@@ -28,9 +30,18 @@ const LoopDoc = defineDoc<{ taskId: number | null }>({
 
 const registry = createRegistry();
 registry.install(defineExtension({ name: "music", tasks: [PlaylistLoop] }));
+registry.install(Triage);
+const models = createModels();
+models.setProvider(anthropicProvider());
 const storage = await openNodeSqliteStorage(process.env.STATE_DB ?? "./agent.sqlite");
-const harness = await Harness.open(storage, { models: createModels(), registry }, context);
+const harness = await Harness.open(storage, { models, registry }, context);
 const root = await harness.root(context);
+await root.commit((tx) => configure(tx, root.id, {
+	model: MODEL,
+	thinkingLevel: THINKING,
+	instructions: INSTRUCTIONS,
+	maxTurns: MAX_TURNS,
+}), context);
 
 // One loop per storage: every start finds it again, unless PLAYLIST or the timings changed since it was created.
 const loopInput = { source, pollMs, retryMs };
