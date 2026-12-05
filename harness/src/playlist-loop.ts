@@ -21,7 +21,7 @@ const MAX_PASSES_PER_SNAPSHOT = 6;
 
 type Pass = { jobId: string; passes: number; report: string };
 
-export type MacRequest = { kind: "snapshot"; source: string } | ({ kind: "deliver" } & Pass);
+export type MacRequest = { kind: "snapshot"; source: string } | ({ kind: "deliver"; after?: Action } & Pass);
 
 export type LoopInput = { source: string; pollMs: number; retryMs: number };
 
@@ -30,7 +30,8 @@ type Checkpoint =
 	| { phase: "answered"; seq: number; request: MacRequest }
 	| { phase: "acquire"; seq: number; jobId: string; searched: boolean; forget?: boolean; passes?: number }
 	| ({ phase: "triage"; seq: number } & Pass)
-	| { phase: "decided"; seq: number; jobId: string; passes: number };
+	| { phase: "decided"; seq: number; jobId: string; passes: number }
+	| { phase: "settle"; seq: number; jobId: string; passes: number; after: Action };
 
 type Runtime = TaskRuntime<LoopInput, Checkpoint, null, object>;
 
@@ -58,6 +59,9 @@ export const PlaylistLoop = defineTask<LoopInput, Checkpoint, null>({
 				console.log(`mac ${request.kind} failed: ${answer.detail ?? "unknown"}; retrying later`);
 				return runtime.sleepUntil(runtime.now() + task.input.retryMs, { phase: "ask", seq: next, request }, context);
 			}
+			if (request.kind === "deliver" && request.after !== undefined) {
+				return runtime.commit(() => afterTriage(task.input, runtime, request, request.after!, next), context);
+			}
 			if (request.kind === "deliver") {
 				return next_(runtime, { phase: "triage", seq: next, ...passOf(request) }, context);
 			}
@@ -84,6 +88,7 @@ export const PlaylistLoop = defineTask<LoopInput, Checkpoint, null>({
 					requestId: triageKey(seq),
 					notify: { taskId: task.id, key: triageKey(seq) },
 				});
+				Object.assign(await tx.doc(Decision), { jobId, action: null, reason: "", accepted: false });
 				return {
 					status: "sleeping",
 					signals: [SubmissionSettled.key(triageKey(seq))],
@@ -94,14 +99,18 @@ export const PlaylistLoop = defineTask<LoopInput, Checkpoint, null>({
 		decided: (task, runtime, context) => {
 			const { seq, jobId, passes } = task.state.checkpoint as Extract<Checkpoint, { phase: "decided" }>;
 			return runtime.commit(async (tx) => {
-				const action = clampToBudget(await takeDecision(tx, jobId), passes);
-				const again = { phase: "acquire", seq: seq + 1, jobId, searched: true, passes } as const;
-				if (action === "retry") return { status: "running", checkpoint: again };
-				if (action === "forget_tried") return { status: "running", checkpoint: { ...again, forget: true } };
-				if (action === "wait") return { status: "sleeping", until: runtime.now() + task.input.retryMs, checkpoint: again };
-				const snapshot = { phase: "ask", seq: seq + 1, request: { kind: "snapshot", source: task.input.source } } as const;
-				return { status: "sleeping", until: runtime.now() + task.input.pollMs, checkpoint: snapshot };
+				const { action, accepted } = await takeDecision(tx, jobId);
+				const pass = { jobId, passes, after: clampToBudget(action, passes) };
+				if (accepted) return { status: "running", checkpoint: { phase: "settle", seq: seq + 1, ...pass } };
+				return afterTriage(task.input, runtime, pass, pass.after, seq + 1);
 			}, context);
+		},
+		// Tracks accepted in review sit in staging until processed and imported; give_up alone would strand them.
+		settle: async (task, runtime, context) => {
+			const { seq, jobId, passes, after } = task.state.checkpoint as Extract<Checkpoint, { phase: "settle" }>;
+			const result = await runMusicAgent(["process", "--job", jobId], context);
+			const request = { kind: "deliver", jobId, passes, report: result.tail, after } as const;
+			return next_(runtime, { phase: "ask", seq, request }, context);
 		},
 	},
 	abort: (_task, runtime, context) =>
@@ -117,20 +126,28 @@ function poll(input: LoopInput, runtime: Runtime, seq: number, context: Context)
 	return runtime.sleepUntil(runtime.now() + input.pollMs, snapshot, context);
 }
 
+function afterTriage(input: LoopInput, runtime: Runtime, pass: { jobId: string; passes?: number }, action: Action, seq: number) {
+	const again = { phase: "acquire", seq, jobId: pass.jobId, searched: true, passes: pass.passes ?? 1 } as const;
+	if (action === "retry") return { status: "running", checkpoint: again } as const;
+	if (action === "forget_tried") return { status: "running", checkpoint: { ...again, forget: true } } as const;
+	if (action === "wait") return { status: "sleeping", until: runtime.now() + input.retryMs, checkpoint: again } as const;
+	const snapshot = { phase: "ask", seq, request: { kind: "snapshot", source: input.source } } as const;
+	return { status: "sleeping", until: runtime.now() + input.pollMs, checkpoint: snapshot } as const;
+}
+
 // A deliver request stored before triage existed carries only the job id.
 function passOf(request: { jobId: string } & Partial<Pass>): Pass {
 	return { jobId: request.jobId, passes: request.passes ?? 1, report: request.report ?? "(no pass output kept)" };
 }
 
-// No decision, or one for another job, means the model never called `decide`: wait, the cautious choice.
-async function takeDecision(tx: Tx, jobId: string): Promise<Action> {
+// No `decide` call means wait, the cautious choice.
+async function takeDecision(tx: Tx, jobId: string): Promise<{ action: Action; accepted: boolean }> {
 	const decision = await tx.doc(Decision);
-	const chosen = decision.jobId === jobId && decision.action !== null ? decision.action : "wait";
-	console.log(`triage of ${jobId}: ${chosen}${decision.reason ? ` (${decision.reason})` : ""}`);
-	decision.jobId = null;
-	decision.action = null;
-	decision.reason = "";
-	return chosen;
+	const action = decision.jobId === jobId && decision.action !== null ? decision.action : "wait";
+	const accepted = decision.jobId === jobId && decision.accepted;
+	console.log(`triage of ${jobId}: ${action}${accepted ? " after review accepts" : ""}${decision.reason ? ` (${decision.reason})` : ""}`);
+	Object.assign(decision, { jobId: null, action: null, reason: "", accepted: false });
+	return { action, accepted };
 }
 
 function clampToBudget(action: Action, passes: number): Action {

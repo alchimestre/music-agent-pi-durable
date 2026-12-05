@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { configure, createRegistry, defineExtension, Harness, MemoryStorage, type TaskId } from "@earendil-works/pi-durable";
+
+const dir = await mkdtemp(join(tmpdir(), "triage-"));
+const calls = join(dir, "calls.log");
+const fake = join(dir, "music-agent");
+await writeFile(fake, `#!/bin/sh\necho "$*" >> ${calls}\necho "ok $1"\n`);
+await chmod(fake, 0o755);
+process.env.MUSIC_AGENT = fake;
+// Dynamic: the loop reads MUSIC_AGENT when its module loads, so the fake must be set first.
+const { MacResult, PlaylistLoop } = await import("../src/playlist-loop.ts");
+const { MODEL, Triage } = await import("../src/triage.ts");
+
+test("review accepts are processed and delivered before give_up returns to polling", async () => {
+	const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }] });
+	faux.setResponses([
+		fauxAssistantMessage(fauxToolCall("review", { accept: "3" }), { stopReason: "toolUse" }),
+		fauxAssistantMessage(fauxToolCall("decide", { action: "give_up", reason: "nothing left" }), { stopReason: "toolUse" }),
+	]);
+	const models = createModels();
+	models.setProvider(faux.provider);
+	const registry = createRegistry();
+	registry.install(defineExtension({ name: "music", tasks: [PlaylistLoop] }));
+	registry.install(Triage);
+	const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+	const root = await harness.root(context);
+	await root.commit((tx) => configure(tx, root.id, { model: MODEL }), context);
+	const input = { source: "P", pollMs: 3_600_000, retryMs: 900_000 };
+	const loopId = await root.commit((tx) => tx.createTask(PlaylistLoop, input, { ownership: { kind: "conversation" } }), context);
+	harness.resume();
+
+	const answer = async (seq: number, value: { ok: boolean; jobId?: string }) => {
+		await waitFor(harness, loopId, (s) => s.checkpoint?.phase === "answered" && s.checkpoint.seq === seq);
+		await harness.signal(loopId, MacResult, `mac-${seq}`, value, context);
+	};
+	await answer(0, { ok: true, jobId: "J1" });
+	await answer(1, { ok: true, jobId: "J1" });
+	const delivered = await waitFor(harness, loopId, (s) => s.checkpoint?.phase === "answered" && s.checkpoint.request?.after === "give_up");
+	await harness.signal(loopId, MacResult, `mac-${delivered.checkpoint?.seq}`, { ok: true, jobId: "J1" }, context);
+	const polling = await waitFor(harness, loopId, (s) => s.status === "sleeping" && s.checkpoint?.request?.kind === "snapshot");
+
+	assert.ok((polling.until ?? 0) > Date.now());
+	const log = (await readFile(calls, "utf8")).trim().split("\n");
+	const accept = log.findIndex((line) => line.startsWith("review --job J1 --accept 3"));
+	assert.ok(accept > 0, log.join("\n"));
+	assert.ok(log.slice(accept + 1).some((line) => line.startsWith("process --job J1")), log.join("\n"));
+	await harness.close(context);
+});
+
+type LoopState = {
+	status: string;
+	until?: number;
+	checkpoint?: { phase: string; seq: number; request?: { kind: string; after?: string } };
+};
+
+// Polls the stored task state until the condition holds; the loop exposes no event to await.
+async function waitFor(
+	harness: Harness,
+	id: TaskId,
+	holds: (state: LoopState) => boolean,
+	timeoutMs = 10_000,
+): Promise<LoopState> {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		// The task's state is the checkpoint union this file reads only a few fields of.
+		const state = (await harness.getTask(id, context))?.state as unknown as LoopState | undefined;
+		if (state && holds(state)) return state;
+		if (Date.now() > deadline) throw new Error(`timed out; last state ${JSON.stringify(state)}`);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+}
