@@ -6,7 +6,8 @@ ARG TARGETARCH
 ARG SOULSEEK_RS_VERSION=21.0.0
 ARG MUSIC_AGENT_REF=b60c08aea47141301a1d50604c5fdaf94f6accf8
 
-RUN apk add --no-cache ca-certificates curl ffmpeg chromaprint
+# Real lsof: BusyBox's ignores -i/-t, and music-agent's port check then reads every open file as a port holder.
+RUN apk add --no-cache ca-certificates curl ffmpeg chromaprint lsof
 
 RUN arch=$([ "$TARGETARCH" = arm64 ] && echo aarch64 || echo x86_64) \
  && curl -fsSL "https://github.com/michel/soulseek-rs/releases/download/v${SOULSEEK_RS_VERSION}/soulseek-rs-v${SOULSEEK_RS_VERSION}-${arch}-unknown-linux-musl.tar.gz" \
