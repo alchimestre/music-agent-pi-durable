@@ -19,7 +19,7 @@ export const MacResult = defineSignal({
 // Without this bound a model answering `retry` every time would search the network back to back for ever.
 const MAX_PASSES_PER_SNAPSHOT = 6;
 
-type Pass = { jobId: string; passes: number; report: string };
+type Pass = { jobId: string; passes: number; report: string; failed?: boolean };
 
 export type MacRequest = { kind: "snapshot"; source: string } | ({ kind: "deliver"; after?: Action } & Pass);
 
@@ -73,14 +73,17 @@ export const PlaylistLoop = defineTask<LoopInput, Checkpoint, null>({
 			const passes = (checkpoint.passes ?? 0) + 1;
 			const result = await acquireAndProcess(checkpoint, context);
 			const pass = { jobId: checkpoint.jobId, passes, report: result.tail };
-			if (result.code !== 0) return next_(runtime, { phase: "triage", seq: checkpoint.seq, ...pass }, context);
+			if (result.code !== 0) return next_(runtime, { phase: "triage", seq: checkpoint.seq, ...pass, failed: true }, context);
 			return next_(runtime, { phase: "ask", seq: checkpoint.seq, request: { kind: "deliver", ...pass } }, context);
 		},
 		triage: async (task, runtime, context) => {
-			const { seq, jobId, passes, report } = task.state.checkpoint as Extract<Checkpoint, { phase: "triage" }>;
+			const { seq, jobId, passes, report, failed } = task.state.checkpoint as Extract<Checkpoint, { phase: "triage" }>;
 			const conversation = await runtime.conversation(runtime.conversationId, context);
 			if (conversation === undefined) throw new Error("the loop's conversation is gone");
-			const content = `Job ${jobId}, pass ${passes} of at most ${MAX_PASSES_PER_SNAPSHOT}. Its output ended with:\n\n${report}`;
+			const outcome = failed
+				? "It failed, so nothing from it was processed or delivered."
+				: "It finished and its results were delivered.";
+			const content = `Job ${jobId}, pass ${passes} of at most ${MAX_PASSES_PER_SNAPSHOT}. ${outcome} Its output ended with:\n\n${report}`;
 			return runtime.commit(async (tx) => {
 				await conversation.admit(tx, {
 					type: "input",

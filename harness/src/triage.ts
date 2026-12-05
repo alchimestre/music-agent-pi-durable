@@ -11,7 +11,7 @@ export const THINKING = "medium" as const;
 export const MAX_TURNS = 30;
 
 export const INSTRUCTIONS = `You run unattended inside a music download loop. Each message reports one acquire + process pass of a
-music-agent job, whose results have already been delivered. Do two things, then stop:
+music-agent job, and says whether its results were delivered. Do two things, then stop:
 1. Work the job's review queue: call review without arguments to list it, then settle each listed track with accept (IDX or IDX:N
    for candidate N), skip, or not_found. Accept only a candidate whose artist, title, version and duration match the
    requested track; prefer lossless. Use not_found when no candidate is that track. Leave a track you are unsure of.
