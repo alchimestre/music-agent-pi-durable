@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 
 from music_agent import config as config_module
-from music_agent import operations, spotify_source
+from music_agent import importing, operations, spotify_source, state
 
 DEFAULT_URL = "http://localhost:30080"
 REQUEST_TIMEOUT_S = 30
@@ -50,7 +50,12 @@ def snapshot(source: str) -> dict:
 
 def deliver(job_id: str) -> dict:
     """Import into every target, then remove from the playlist only what every target received."""
-    for stage in (["import", "--job", job_id], ["spotify", "reconcile", "--job", job_id, "--apply"]):
+    config = config_module.load(config_path())
+    stages = [["spotify", "reconcile", "--job", job_id, "--apply"]]
+    # `import` exits non-zero when nothing reached a collection, which would make an empty pass retry forever.
+    if importing.delivery_records(state.Job(config.state_root / job_id)):
+        stages.insert(0, ["import", "--job", job_id])
+    for stage in stages:
         result = subprocess.run(["music-agent", *stage, *config_args()], capture_output=True, text=True)
         if result.returncode != 0:
             return {"ok": False, "detail": f"{stage[0]}: {(result.stderr or result.stdout)[-DETAIL_LIMIT:]}"}
