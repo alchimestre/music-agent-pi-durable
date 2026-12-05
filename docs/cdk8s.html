@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>music-agent-pi-durable · cdk8s chart</title>
+<link rel="stylesheet" href="style.css">
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default" });
+</script>
+</head>
+<body>
+<nav><a href="index.html">Overview</a><a href="cdk8s.html" aria-current="page">cdk8s chart</a><a href="pi-durable.html">pi-durable harness</a><a href="mac-worker.html">Mac worker &amp; API</a></nav>
+<main>
+<h1>cdk8s chart</h1>
+<p class="lead">Kubernetes reads YAML. cdk8s lets you write TypeScript that generates the YAML.</p>
+
+<section>
+<h2>How it works</h2>
+<pre class="mermaid">
+flowchart LR
+  TS["chart/main.ts<br/>TypeScript"] -->|npm run synth| YAML["chart/dist/*.yaml"]
+  CFG["music-agent config.toml"] -->|read at synth time| TS
+  YAML -->|kubectl apply -f dist/| K8S["Kubernetes creates the objects"]
+</pre>
+<table>
+<tr><th>Term</th><th>Meaning</th></tr>
+<tr><td><code>App</code></td><td>The root. <code>app.synth()</code> writes the YAML.</td></tr>
+<tr><td><code>Chart</code></td><td>One YAML file of objects. Here: the <code>MusicAgent</code> class.</td></tr>
+<tr><td><code>cdk8s-plus-36</code></td><td>High-level helpers for Kubernetes 1.36: <code>StatefulSet</code>, <code>Service</code>, <code>Volume</code>…</td></tr>
+<tr><td>construct id</td><td>The string id (<code>"data"</code>, <code>"config"</code>) used to build unique names, hence suffixes like <code>-c80ba754</code>.</td></tr>
+</table>
+<p class="note">Benefit used here: the chart reads music-agent's <code>config.toml</code>, so the pod's folder paths always match the Mac's.</p>
+</section>
+
+<section>
+<h2>What the chart creates</h2>
+<pre class="mermaid">
+flowchart TB
+  NS["Namespace music-agent"]
+  CM["ConfigMap<br/>pod config.toml"]
+  SEC["Secret music-agent-credentials<br/>created by hand, not in git"]
+  PVC["PersistentVolumeClaim 1 GiB"]
+  HOST["hostPath volumes<br/>Mac folders, same paths"]
+  STS["StatefulSet, 1 replica"]
+  SVC["NodePort Service<br/>30080 API · 30020 Soulseek"]
+  HL["headless Service<br/>auto-created"]
+  NS --- STS
+  CM -->|/etc/music-agent| STS
+  SEC -->|env vars| STS
+  PVC -->|/data| STS
+  HOST --> STS
+  SVC --> STS
+  STS --- HL
+</pre>
+<table>
+<tr><th>Object</th><th>Why it's there</th></tr>
+<tr><td><strong>StatefulSet</strong> (1 replica)</td><td>Runs the pod and never runs two copies at once. SQLite allows only one writer. Pause means scaling to 0.</td></tr>
+<tr><td><strong>PersistentVolumeClaim</strong></td><td>A disk inside OrbStack's VM for <code>agent.sqlite</code> and Soulseek state. Survives restarts.</td></tr>
+<tr><td><strong>hostPath volumes</strong></td><td>Expose the Mac folders inside the pod at the same path, so paths written to job files stay valid on the Mac.</td></tr>
+<tr><td><strong>ConfigMap</strong></td><td>The pod's <code>config.toml</code>, generated from yours (see below).</td></tr>
+<tr><td><strong>Secret</strong></td><td>Token, playlist, Soulseek / AcoustID / MusicBrainz credentials. Never in git.</td></tr>
+<tr><td><strong>NodePort Service</strong></td><td>OrbStack exposes it on Mac <code>localhost</code>: 30080 for the worker, 30020 for Soulseek peers through the router.</td></tr>
+</table>
+</section>
+
+<section>
+<h2>Pod config vs your Mac config</h2>
+<table>
+<tr><th>Key</th><th>Mac <code>config.toml</code></th><th>Pod ConfigMap</th></tr>
+<tr><td><code>paths.*</code></td><td><code>~/Music/…</code>, relative <code>.state/jobs</code></td><td>Absolute paths</td></tr>
+<tr><td><code>soulseek.state_dir</code></td><td><code>""</code></td><td><code>/data/slsk</code></td></tr>
+<tr><td><code>export.targets</code></td><td><code>["rekordbox", "traktor"]</code></td><td><code>[]</code>, no import in the pod</td></tr>
+<tr><td><code>[traktor]</code>, <code>[tools]</code></td><td>present</td><td>removed</td></tr>
+</table>
+</section>
+
+<section>
+<h2>Commands</h2>
+<table>
+<tr><th>Step</th><th>Command</th></tr>
+<tr><td>Generate the YAML</td><td><code>cd chart &amp;&amp; MUSIC_AGENT_CONFIG=../../music-agent/config.toml npm run synth</code></td></tr>
+<tr><td>Apply it</td><td><code>kubectl apply -f dist/</code></td></tr>
+<tr><td>Typecheck</td><td><code>npm run check</code></td></tr>
+</table>
+</section>
+</main>
+</body>
+</html>

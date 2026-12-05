@@ -1,0 +1,20 @@
+{
+  "name": "music-agent-chart",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "synth": "node main.ts",
+    "check": "tsc"
+  },
+  "type": "module",
+  "dependencies": {
+    "cdk8s": "2.70.130",
+    "cdk8s-plus-36": "2.0.16",
+    "constructs": "10.8.1",
+    "smol-toml": "1.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "5.9.3"
+  },
+  "private": "true"
+}

@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>music-agent-pi-durable · pi-durable harness</title>
+<link rel="stylesheet" href="style.css">
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default" });
+</script>
+</head>
+<body>
+<nav><a href="index.html">Overview</a><a href="cdk8s.html">cdk8s chart</a><a href="pi-durable.html" aria-current="page">pi-durable harness</a><a href="mac-worker.html">Mac worker &amp; API</a></nav>
+<main>
+<h1>pi-durable harness</h1>
+<p class="lead">A normal program loses its place when it dies. pi-durable saves every step before moving on, so a new process continues from where the last one stopped.</p>
+
+<section>
+<h2>Core idea</h2>
+<pre class="mermaid">
+flowchart LR
+  H["Harness"] -->|opens| S[("Storage<br/>/data/agent.sqlite")]
+  H -->|runs| T["Tasks"]
+  T -->|each step: commit checkpoint| S
+  EXT["Outside world"] -->|harness.signal| T
+</pre>
+<table>
+<tr><th>Term</th><th>Meaning</th><th>Here</th></tr>
+<tr><td><strong>Harness</strong></td><td>Storage plus the engine that runs tasks</td><td><code>Harness.open(…)</code> in <code>main.ts</code></td></tr>
+<tr><td><strong>Storage</strong></td><td>Where everything is saved</td><td><code>/data/agent.sqlite</code></td></tr>
+<tr><td><strong>Task</strong></td><td>A state machine of phases. Each phase ends by committing the next checkpoint</td><td><code>PlaylistLoop</code></td></tr>
+<tr><td><strong>Checkpoint</strong></td><td>The saved "where am I"</td><td><code>{ phase, seq, jobId… }</code></td></tr>
+<tr><td><strong>Sleep</strong></td><td>The task parks with no process held, until a time or a signal arrives</td><td>Waiting for the Mac or for <code>POLL_MINUTES</code></td></tr>
+<tr><td><strong>Signal</strong></td><td>A typed value from outside that wakes a sleeping task</td><td><code>MacResult</code> from the worker</td></tr>
+<tr><td><strong>Document</strong></td><td>Your own small saved state</td><td><code>LoopDoc</code>: the loop's task id, so a restart finds the same loop</td></tr>
+<tr><td><strong><code>resume()</code></strong></td><td>After opening, continue every unfinished task</td><td>Called on pod start</td></tr>
+</table>
+<p class="note">A phase reruns from the top after a crash, so each phase must be safe to repeat. <code>acquire --job ID</code> and <code>process --job ID</code> resume their own work, so a repeat is harmless.</p>
+<p class="note">pi-durable also offers conversations and LLM calls. This spike doesn't use them: the loop is deterministic.</p>
+</section>
+
+<section>
+<h2>The loop task (harness/src/playlist-loop.ts)</h2>
+<pre class="mermaid">
+stateDiagram-v2
+  [*] --> ask: start, request = snapshot
+  ask --> answered: sleep until signal mac-seq
+  answered --> ask: Mac failed, wait RETRY_MINUTES
+  answered --> ask: delivered or nothing new, wait POLL_MINUTES
+  answered --> acquire: snapshot ok, got jobId
+  acquire --> acquire: failed, wait RETRY_MINUTES, then --retry
+  acquire --> ask: done, request = deliver jobId
+</pre>
+<table>
+<tr><th>Phase</th><th>Does</th><th>Next checkpoint</th></tr>
+<tr><td><code>ask</code></td><td>Sleeps on signal key <code>mac-&lt;seq&gt;</code></td><td><code>{phase: "answered", seq, request}</code></td></tr>
+<tr><td><code>answered</code></td><td>Reads the Mac's answer and decides what comes next</td><td>the next <code>ask</code>, or <code>acquire</code></td></tr>
+<tr><td><code>acquire</code></td><td>Runs <code>music-agent acquire --job ID</code>, then <code>process --job ID</code></td><td><code>ask</code> with request <code>deliver</code></td></tr>
+</table>
+<p class="note"><code>seq</code> goes up on every round trip. A signal key is single-use, so an old answer can never wake a new question.</p>
+</section>
+
+<section>
+<h2>One full cycle</h2>
+<pre class="mermaid">
+sequenceDiagram
+  participant L as Loop task (pod)
+  participant W as worker.py (Mac)
+  participant M as music-agent
+  L->>L: sleep on mac-0 (snapshot)
+  W->>L: GET /work
+  L-->>W: seq 0, snapshot playlist
+  W->>M: spotify_source.admit (spogo)
+  W->>L: POST /signal mac-0 {ok, jobId}
+  L->>M: acquire --job ID, process --job ID (in pod)
+  L->>L: sleep on mac-1 (deliver ID)
+  W->>L: GET /work
+  W->>M: import --job ID, spotify reconcile --apply
+  W->>L: POST /signal mac-1 {ok}
+  L->>L: sleep POLL_MINUTES, then ask again
+</pre>
+<p class="note">The playlist is cleaned after import. <code>reconcile</code> removes only tracks that both rekordbox and Traktor confirmed.</p>
+</section>
+
+<section>
+<h2>Pause and resume</h2>
+<pre class="mermaid">
+sequenceDiagram
+  participant K as kubectl
+  participant P as Pod (harness)
+  participant C as music-agent child
+  K->>P: scale to 0, SIGTERM
+  P->>P: harness.close()
+  P->>C: SIGINT (clean Python stop)
+  P-->>K: exit 0 within 60 s grace
+  K->>P: scale to 1
+  P->>P: open SQLite, resume()
+  P->>C: rerun same phase: acquire --job ID
+</pre>
+<table>
+<tr><th>Kept across a pause</th><th>How</th></tr>
+<tr><td>Loop position</td><td>Checkpoint in SQLite</td></tr>
+<tr><td>Which job</td><td><code>jobId</code> in the checkpoint</td></tr>
+<tr><td>Finished downloads</td><td>music-agent's own job files in <code>.state</code></td></tr>
+<tr><td>Timers</td><td>Stored deadlines. One that passed while paused fires on resume.</td></tr>
+</table>
+</section>
+
+<section>
+<h2>Files</h2>
+<table>
+<tr><th>File</th><th>Role</th></tr>
+<tr><td><code>harness/src/main.ts</code></td><td>Opens storage, creates or finds the loop, serves the HTTP API, closes cleanly on SIGTERM</td></tr>
+<tr><td><code>harness/src/playlist-loop.ts</code></td><td>The <code>PlaylistLoop</code> task and the <code>MacResult</code> signal</td></tr>
+<tr><td><code>harness/src/music-agent.ts</code></td><td>Runs the CLI as a child process and sends SIGINT when the task is aborted</td></tr>
+</table>
+</section>
+</main>
+</body>
+</html>

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>music-agent-pi-durable · Overview</title>
+<link rel="stylesheet" href="style.css">
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default" });
+</script>
+</head>
+<body>
+<nav><a href="index.html" aria-current="page">Overview</a><a href="cdk8s.html">cdk8s chart</a><a href="pi-durable.html">pi-durable harness</a><a href="mac-worker.html">Mac worker &amp; API</a></nav>
+<main>
+<h1>Overview</h1>
+<p class="lead">A pausable pod downloads and processes tracks from a Spotify playlist. The Mac imports them and cleans the playlist.</p>
+
+<section>
+<h2>The whole system</h2>
+<pre class="mermaid">
+flowchart LR
+  subgraph Mac["Your Mac"]
+    W["mac-worker/worker.py<br/>launchd, every 5 min"]
+    RB[("rekordbox + Traktor")]
+    SP["Spotify playlist<br/>via spogo"]
+    DIRS[("Music folders<br/>+ music-agent .state")]
+  end
+  subgraph Orb["OrbStack Kubernetes"]
+    POD["Pod: harness + music-agent CLI + soulseek-rs"]
+    PVC[("/data: agent.sqlite")]
+  end
+  POD -->|same paths, hostPath| DIRS
+  POD --> PVC
+  W -->|"GET /work · POST /signal<br/>localhost:30080"| POD
+  W --> SP
+  W --> RB
+  POD <-->|port 30020| SLSK["Soulseek network"]
+</pre>
+<table>
+<tr><th>Where</th><th>Does</th><th>Why there</th></tr>
+<tr><td>Pod</td><td>Search Soulseek, download, convert, tag, normalize</td><td>Long-running, pausable, survives restarts</td></tr>
+<tr><td>Mac</td><td>Snapshot the playlist, import into rekordbox and Traktor, remove delivered tracks</td><td>Needs browser cookies (spogo) and the "is rekordbox open?" check, which only see Mac processes</td></tr>
+</table>
+</section>
+
+<section>
+<h2>Components</h2>
+<div class="cards">
+<a href="cdk8s.html"><strong>chart/</strong>TypeScript that generates the Kubernetes YAML.</a>
+<a href="pi-durable.html"><strong>harness/</strong>The durable loop that survives restarts and pauses.</a>
+<a href="mac-worker.html"><strong>mac-worker/</strong>Answers the pod's requests on the Mac, plus the HTTP API.</a>
+<a href="#image"><strong>Dockerfile</strong>The Alpine image the pod runs.</a>
+</div>
+</section>
+
+<section id="image">
+<h2>The image (Dockerfile)</h2>
+<pre class="mermaid">
+flowchart TB
+  A["node:24-alpine3.22"] --> B["apk: ffmpeg, chromaprint (fpcalc)"]
+  B --> C["soulseek-rs 21.0.0<br/>musl binary"]
+  C --> D["music-agent at a pinned commit<br/>uv sync --locked, without frida"]
+  D --> E["harness: npm ci + src/"]
+  E --> F["CMD node src/main.ts"]
+</pre>
+<p class="note">frida has no Alpine (musl) build. pyrekordbox needs it, so the pod never reads rekordbox. That's why its config sets <code>targets = []</code>.</p>
+</section>
+
+<section>
+<h2>Operate</h2>
+<table>
+<tr><th>Action</th><th>Command</th></tr>
+<tr><td>Pause</td><td><code>kubectl -n music-agent scale sts --all --replicas=0</code></td></tr>
+<tr><td>Resume</td><td><code>kubectl -n music-agent scale sts --all --replicas=1</code></td></tr>
+<tr><td>Status</td><td><code>curl -H "Authorization: Bearer $HARNESS_TOKEN" localhost:30080/status</code></td></tr>
+<tr><td>Logs</td><td><code>kubectl -n music-agent logs sts/music-agent-agent-c80ba754</code></td></tr>
+</table>
+</section>
+</main>
+</body>
+</html>

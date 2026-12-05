@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>music-agent-pi-durable · Mac worker &amp; API</title>
+<link rel="stylesheet" href="style.css">
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default" });
+</script>
+</head>
+<body>
+<nav><a href="index.html">Overview</a><a href="cdk8s.html">cdk8s chart</a><a href="pi-durable.html">pi-durable harness</a><a href="mac-worker.html" aria-current="page">Mac worker &amp; API</a></nav>
+<main>
+<h1>Mac worker &amp; API</h1>
+<p class="lead">The pod asks, the Mac answers. <code>worker.py</code> answers one pending request, then exits; a launchd job from <code>mac-worker/install.sh</code> runs it every 5 minutes.</p>
+
+<section>
+<h2>What one worker run does</h2>
+<pre class="mermaid">
+flowchart TD
+  S["worker.py starts"] --> G["GET /work"]
+  G -->|connection refused| P["pod paused:<br/>print, exit 0"]
+  G -->|204| N["nothing pending: exit 0"]
+  G -->|snapshot| A["spotify_source.admit<br/>reads playlist via spogo"]
+  G -->|deliver| I["music-agent import --job ID"]
+  I -->|ok| R["spotify reconcile --job ID --apply"]
+  I -->|failed| F["answer ok:false + detail"]
+  R --> F2["answer ok"]
+  R -->|failed| F
+  A --> SIG["POST /signal"]
+  F --> SIG
+  F2 --> SIG
+</pre>
+<table>
+<tr><th>Request</th><th>Runs</th><th>Answer</th></tr>
+<tr><td><code>snapshot</code></td><td><code>spotify_source.admit</code> (reuses an identical unfinished job)</td><td><code>{ok, jobId, finished, searched}</code></td></tr>
+<tr><td><code>deliver</code></td><td><code>import --job</code>, then <code>spotify reconcile --job --apply</code></td><td><code>{ok}</code> or <code>{ok: false, detail}</code></td></tr>
+</table>
+<p class="note">Why on the Mac: spogo reads Spotify cookies from your browser, and music-agent refuses to import while rekordbox runs. A pod can't see either of those.</p>
+</section>
+
+<section>
+<h2>HTTP API (harness/src/main.ts)</h2>
+<table>
+<tr><th>Route</th><th>Returns</th><th>Used by</th></tr>
+<tr><td><code>GET /status</code></td><td>The loop's state and checkpoint</td><td>You, for debugging</td></tr>
+<tr><td><code>GET /work</code></td><td>The pending request <code>{seq, request}</code>, or <code>204</code></td><td>Worker</td></tr>
+<tr><td><code>POST /signal</code> <code>{seq, value}</code></td><td><code>delivered</code>, <code>duplicate</code>, <code>invalid</code></td><td>Worker</td></tr>
+</table>
+<p class="note">Every route needs <code>Authorization: Bearer $HARNESS_TOKEN</code>. pi-durable doesn't check who sends a signal, so the API does.</p>
+</section>
+
+<section>
+<h2>Run it</h2>
+<table>
+<tr><th>When</th><th>Command (from the music-agent checkout)</th></tr>
+<tr><td>Once</td><td><code>HARNESS_TOKEN=… uv run python ../music-agent-pi-durable/mac-worker/worker.py</code></td></tr>
+<tr><td>Scheduled</td><td><code>mac-worker/install.sh [MUSIC_AGENT_DIR] [SECONDS]</code>: installs launchd job <code>music-agent-pi-durable.worker</code> (default every 300 s). Each run reads the token from the cluster secret, so no token is stored on disk.</td></tr>
+<tr><td>Log</td><td><code>~/Library/Logs/music-agent-pi-durable.worker.log</code></td></tr>
+<tr><td>Run now</td><td><code>launchctl kickstart -k gui/$(id -u)/music-agent-pi-durable.worker</code></td></tr>
+<tr><td>Remove</td><td><code>mac-worker/install.sh --uninstall</code></td></tr>
+</table>
+</section>
+
+<section>
+<h2>Limits</h2>
+<table>
+<tr><th>Never</th><th>Why</th></tr>
+<tr><td>Run Soulseek or a music-agent pass on the Mac while the pod runs</td><td>One account allows one client, and both would write the same job folder</td></tr>
+<tr><td>Set <code>replicas</code> above 1</td><td>The SQLite storage allows one writer, with no lock across processes</td></tr>
+</table>
+</section>
+</main>
+</body>
+</html>
