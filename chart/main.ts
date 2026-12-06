@@ -12,6 +12,8 @@ const SLSK_PORT = 30020;
 const STOP_GRACE_SECONDS = 60;
 const DATA_SIZE_GIB = 1;
 const DATA_DIR = "/data";
+// music-agent's default resolves inside the venv once installed non-editable; this is the Dockerfile's checkout.
+const NORMALIZER = "/opt/music-agent/vendor/loudness_normalizer/loudness_normalizer.py";
 
 const sourceConfigPath = required("MUSIC_AGENT_CONFIG");
 const sourceConfig = parse(readFileSync(sourceConfigPath, "utf8")) as Record<string, Record<string, unknown>>;
@@ -36,7 +38,7 @@ const podConfig = stringify({
 	genres: { ...sourceConfig.genres, taxonomy },
 	export: { ...sourceConfig.export, targets: [] },
 	traktor: undefined,
-	tools: undefined,
+	tools: { normalize: NORMALIZER },
 });
 
 class MusicAgent extends Chart {
