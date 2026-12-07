@@ -14,8 +14,11 @@ const DATA_SIZE_GIB = 1;
 const DATA_DIR = "/data";
 // music-agent's default resolves inside the venv once installed non-editable; this is the Dockerfile's checkout.
 const NORMALIZER = "/opt/music-agent/vendor/loudness_normalizer/loudness_normalizer.py";
+const LLAMA_CA_DIR = "/etc/llama";
+const LLAMA_CA_FILE = "tls.crt";
 
-const sourceConfigPath = required("MUSIC_AGENT_CONFIG");
+const sourceConfigPath = required("MUSIC_AGENT_CONFIG", "point it at music-agent's config.toml");
+const llamaCert = readFileSync(required("LLAMA_TLS_CERT", "point it at the llama.cpp server's certificate"), "utf8");
 const sourceConfig = parse(readFileSync(sourceConfigPath, "utf8")) as Record<string, Record<string, unknown>>;
 const configDir = dirname(sourceConfigPath);
 const hostPath = (value: string) => resolve(configDir, value.replace(/^~(?=\/|$)/, homedir()));
@@ -47,6 +50,7 @@ class MusicAgent extends Chart {
 
 		new kplus.Namespace(this, "namespace", { metadata: { name: "music-agent" } });
 		const config = new kplus.ConfigMap(this, "config", { data: { "config.toml": podConfig } });
+		const llamaCa = new kplus.ConfigMap(this, "llama-ca", { data: { [LLAMA_CA_FILE]: llamaCert } });
 		const secret = kplus.Secret.fromSecretName(this, "credentials", "music-agent-credentials");
 
 		const data = new kplus.PersistentVolumeClaim(this, "data", {
@@ -68,12 +72,15 @@ class MusicAgent extends Chart {
 					MUSIC_AGENT_CONFIG: kplus.EnvValue.fromValue("/etc/music-agent/config.toml"),
 					HTTP_PORT: kplus.EnvValue.fromValue(String(HARNESS_PORT)),
 					SLSK_LISTEN_PORT: kplus.EnvValue.fromValue(String(SLSK_PORT)),
+					NODE_EXTRA_CA_CERTS: kplus.EnvValue.fromValue(`${LLAMA_CA_DIR}/${LLAMA_CA_FILE}`),
+					...(process.env.LLAMA_URL ? { LLAMA_URL: kplus.EnvValue.fromValue(process.env.LLAMA_URL) } : {}),
 				},
 				envFrom: [kplus.Env.fromSecret(secret)],
 			}],
 		});
 		const agent = set.containers[0];
 		agent.mount("/etc/music-agent", kplus.Volume.fromConfigMap(this, "config-volume", config));
+		agent.mount(LLAMA_CA_DIR, kplus.Volume.fromConfigMap(this, "llama-ca-volume", llamaCa));
 		agent.mount(DATA_DIR, kplus.Volume.fromPersistentVolumeClaim(this, "data-volume", data));
 		const candidates = [lanes.staging, lanes.lossless, lanes.lossy, lanes.state, dirname(lanes.peers)];
 		const hostDirs = candidates.filter((path, index) =>
@@ -95,9 +102,9 @@ class MusicAgent extends Chart {
 	}
 }
 
-function required(name: string): string {
+function required(name: string, hint: string): string {
 	const value = process.env[name];
-	if (!value) throw new Error(`${name} is not set: point it at music-agent's config.toml`);
+	if (!value) throw new Error(`${name} is not set: ${hint}`);
 	return value;
 }
 

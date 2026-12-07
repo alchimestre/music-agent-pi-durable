@@ -27,7 +27,7 @@ kubectl -n music-agent create secret generic music-agent-credentials \
   --from-literal=PLAYLIST="spotify:playlist:<id>" \
   --from-literal=SLSK_USERNAME="$SLSK_USERNAME" --from-literal=SLSK_PASSWORD="$SLSK_PASSWORD" \
   --from-literal=ACOUSTID_API_KEY="$ACOUSTID_API_KEY" --from-literal=MUSICBRAINZ_CONTACT="$MUSICBRAINZ_CONTACT" \
-  --from-literal=DISCOGS_TOKEN="$DISCOGS_TOKEN" \
+  --from-literal=DISCOGS_TOKEN="$DISCOGS_TOKEN" --from-literal=LLAMA_API_KEY="$(cat ../homelab/llama-api-key)" \
   --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n music-agent rollout restart sts
 ```
@@ -35,7 +35,7 @@ kubectl -n music-agent rollout restart sts
 3. Synthesize and apply:
 
 ```sh
-cd chart && npm ci && MUSIC_AGENT_CONFIG=../../music-agent/config.toml npm run synth && kubectl apply -f dist/
+cd chart && npm ci && MUSIC_AGENT_CONFIG=../../music-agent/config.toml LLAMA_TLS_CERT=../../homelab/llama-tls.crt npm run synth && kubectl apply -f dist/
 ```
 
 4. Forward router port 30020 to the Mac, and enable OrbStack Settings > Kubernetes > "Expose services to local network devices".

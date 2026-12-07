@@ -1,4 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
+import { createProvider, envApiKeyAuth, type Model } from "@earendil-works/pi-ai";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { defineDoc, defineExtension, defineTool, type ToolExecutionApi as ToolApi } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { runMusicAgent } from "./music-agent.ts";
@@ -6,7 +8,11 @@ import { runMusicAgent } from "./music-agent.ts";
 export const ACTIONS = ["retry", "forget_tried", "wait", "give_up"] as const;
 export type Action = (typeof ACTIONS)[number];
 
-export const MODEL = { provider: "anthropic", modelId: "claude-sonnet-5-5" } as const;
+export const MODEL = { provider: "llamacpp", modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL" } as const;
+export const DEFAULT_LLAMA_URL = "https://gpu-server:8080/v1";
+// Matches the server's context size; a larger value lets a long transcript overflow it.
+const CONTEXT_TOKENS = 131072;
+const MAX_OUTPUT_TOKENS = 16384;
 export const THINKING = "medium" as const;
 export const MAX_TURNS = 30;
 
@@ -93,3 +99,27 @@ const decide = defineTool({
 });
 
 export const Triage = defineExtension({ name: "music-triage", tools: [review, status, decide] });
+
+export function llamaProvider(baseUrl: string) {
+	const model: Model<"openai-completions"> = {
+		id: MODEL.modelId,
+		name: "Qwen4 35B A3B",
+		api: "openai-completions",
+		provider: MODEL.provider,
+		baseUrl,
+		reasoning: true,
+		input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: CONTEXT_TOKENS,
+		maxTokens: MAX_OUTPUT_TOKENS,
+		compat: { supportsReasoningEffort: false, thinkingFormat: "qwen-chat-template" },
+	};
+	return createProvider({
+		id: MODEL.provider,
+		name: "llama.cpp",
+		baseUrl,
+		auth: { apiKey: envApiKeyAuth("llama.cpp API key", ["LLAMA_API_KEY"]) },
+		models: [model],
+		api: openAICompletionsApi(),
+	});
+}
