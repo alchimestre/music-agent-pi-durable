@@ -81,8 +81,8 @@ export const PlaylistLoop = defineTask<LoopInput, Checkpoint, null>({
 			const conversation = await runtime.conversation(runtime.conversationId, context);
 			if (conversation === undefined) throw new Error("the loop's conversation is gone");
 			const outcome = failed
-				? "It failed, so nothing from it was processed or delivered."
-				: "It finished and its results were delivered.";
+				? "It failed, so nothing from it was processed."
+				: "It finished; the Mac imports its results into the collections on its own schedule.";
 			const content = `Job ${jobId}, pass ${passes} of at most ${MAX_PASSES_PER_SNAPSHOT}. ${outcome} Its output ended with:\n\n${report}`;
 			return runtime.commit(async (tx) => {
 				await conversation.admit(tx, {
