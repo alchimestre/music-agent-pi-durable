@@ -54,6 +54,40 @@ test("review accepts are processed and delivered before give_up returns to polli
 	await harness.close(context);
 });
 
+test("a job given up on is not searched again until the playlist changes", async () => {
+	const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }] });
+	faux.setResponses([fauxAssistantMessage(fauxToolCall("decide", { action: "give_up", reason: "same as before" }), { stopReason: "toolUse" })]);
+	const models = createModels();
+	models.setProvider(faux.provider);
+	const registry = createRegistry();
+	registry.install(defineExtension({ name: "music", tasks: [PlaylistLoop] }));
+	registry.install(Triage);
+	const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+	const root = await harness.root(context);
+	await root.commit((tx) => configure(tx, root.id, { model: MODEL }), context);
+	const input = { source: "P", pollMs: 1, retryMs: 1 };
+	const loopId = await root.commit((tx) => tx.createTask(PlaylistLoop, input, { ownership: { kind: "conversation" } }), context);
+	harness.resume();
+
+	let last = -1;
+	const answerNext = async (value: { ok: boolean; jobId?: string }, kind: string) => {
+		const asked = await waitFor(harness, loopId, (s) =>
+			s.checkpoint?.phase === "answered" && s.checkpoint.request?.kind === kind && s.checkpoint.seq > last);
+		last = asked.checkpoint?.seq ?? last;
+		await harness.signal(loopId, MacResult, `mac-${last}`, value, context);
+	};
+	await answerNext({ ok: true, jobId: "K1" }, "snapshot");
+	await answerNext({ ok: true, jobId: "K1" }, "deliver");
+	await answerNext({ ok: true, jobId: "K1" }, "snapshot");
+	await answerNext({ ok: true, jobId: "K2" }, "snapshot");
+	await waitFor(harness, loopId, (s) => s.checkpoint?.phase === "answered" && s.checkpoint.request?.kind === "deliver" && s.checkpoint.seq > last);
+
+	const log = (await readFile(calls, "utf8")).trim().split("\n");
+	assert.equal(log.filter((line) => line.startsWith("acquire --job K1")).length, 1, log.join("\n"));
+	assert.ok(log.some((line) => line.startsWith("acquire --job K2")), log.join("\n"));
+	await harness.close(context);
+});
+
 type LoopState = {
 	status: string;
 	until?: number;

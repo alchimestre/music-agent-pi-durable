@@ -1,5 +1,5 @@
 import type { Context } from "@earendil-works/chord/context";
-import { defineSignal, defineTask, SubmissionSettled, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
+import { defineDoc, defineSignal, defineTask, SubmissionSettled, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import { runMusicAgent } from "./music-agent.ts";
 import { type Action, Decision } from "./triage.ts";
@@ -18,6 +18,18 @@ export const MacResult = defineSignal({
 
 // Without this bound a model answering `retry` every time would search the network back to back for ever.
 const MAX_PASSES_PER_SNAPSHOT = 6;
+const HOUR_MS = 3_600_000;
+// Peers that were offline come back, so a job given up on is searched again after this long even unchanged.
+const GIVE_UP_COOLDOWN_MS = 24 * HOUR_MS;
+
+// Job id → when triage gave up on it. A job is one exact tracklist, so seeing its id again means nothing changed.
+const GivenUp = defineDoc<{ jobs: Record<string, number> }>({
+	kind: "music.given-up",
+	version: 1,
+	scope: "session",
+	initial: () => ({ jobs: {} }),
+	checkpointWhen: () => true,
+});
 
 type Pass = { jobId: string; passes: number; report: string; failed?: boolean };
 
@@ -60,13 +72,20 @@ export const PlaylistLoop = defineTask<LoopInput, Checkpoint, null>({
 				return runtime.sleepUntil(runtime.now() + task.input.retryMs, { phase: "ask", seq: next, request }, context);
 			}
 			if (request.kind === "deliver" && request.after !== undefined) {
-				return runtime.commit(() => afterTriage(task.input, runtime, request, request.after!, next), context);
+				return runtime.commit((tx) => afterTriage(tx, task.input, runtime, request, request.after!, next), context);
 			}
 			if (request.kind === "deliver") {
 				return next_(runtime, { phase: "triage", seq: next, ...passOf(request) }, context);
 			}
 			if (answer.finished || answer.jobId === undefined) return poll(task.input, runtime, next, context);
-			return next_(runtime, { phase: "acquire", seq: next, jobId: answer.jobId, searched: answer.searched ?? false }, context);
+			const jobId = answer.jobId;
+			return runtime.commit(async (tx) => {
+				if (await resting(tx, jobId, runtime.now())) {
+					console.log(`${jobId} was given up on less than a day ago and is unchanged; not searching`);
+					return { status: "sleeping", until: runtime.now() + task.input.pollMs, checkpoint: snapshotAsk(task.input, next) } as const;
+				}
+				return { status: "running", checkpoint: { phase: "acquire", seq: next, jobId, searched: answer.searched ?? false } } as const;
+			}, context);
 		},
 		acquire: async (task, runtime, context) => {
 			const checkpoint = task.state.checkpoint as Extract<Checkpoint, { phase: "acquire" }>;
@@ -105,7 +124,7 @@ export const PlaylistLoop = defineTask<LoopInput, Checkpoint, null>({
 				const { action, accepted } = await takeDecision(tx, jobId);
 				const pass = { jobId, passes, after: clampToBudget(action, passes) };
 				if (accepted) return { status: "running", checkpoint: { phase: "settle", seq: seq + 1, ...pass } };
-				return afterTriage(task.input, runtime, pass, pass.after, seq + 1);
+				return afterTriage(tx, task.input, runtime, pass, pass.after, seq + 1);
 			}, context);
 		},
 		// Tracks accepted in review sit in staging until processed and imported; give_up alone would strand them.
@@ -125,17 +144,31 @@ function next_(runtime: Runtime, checkpoint: Checkpoint, context: Context) {
 }
 
 function poll(input: LoopInput, runtime: Runtime, seq: number, context: Context) {
-	const snapshot = { phase: "ask", seq, request: { kind: "snapshot", source: input.source } } as const;
-	return runtime.sleepUntil(runtime.now() + input.pollMs, snapshot, context);
+	return runtime.sleepUntil(runtime.now() + input.pollMs, snapshotAsk(input, seq), context);
 }
 
-function afterTriage(input: LoopInput, runtime: Runtime, pass: { jobId: string; passes?: number }, action: Action, seq: number) {
+function snapshotAsk(input: LoopInput, seq: number) {
+	return { phase: "ask", seq, request: { kind: "snapshot", source: input.source } } as const;
+}
+
+async function afterTriage(tx: Tx, input: LoopInput, runtime: Runtime, pass: { jobId: string; passes?: number }, action: Action, seq: number) {
 	const again = { phase: "acquire", seq, jobId: pass.jobId, searched: true, passes: pass.passes ?? 1 } as const;
 	if (action === "retry") return { status: "running", checkpoint: again } as const;
 	if (action === "forget_tried") return { status: "running", checkpoint: { ...again, forget: true } } as const;
 	if (action === "wait") return { status: "sleeping", until: runtime.now() + input.retryMs, checkpoint: again } as const;
-	const snapshot = { phase: "ask", seq, request: { kind: "snapshot", source: input.source } } as const;
-	return { status: "sleeping", until: runtime.now() + input.pollMs, checkpoint: snapshot } as const;
+	await rememberGiveUp(tx, pass.jobId, runtime.now());
+	return { status: "sleeping", until: runtime.now() + input.pollMs, checkpoint: snapshotAsk(input, seq) } as const;
+}
+
+async function resting(tx: Tx, jobId: string, now: number): Promise<boolean> {
+	const givenUpAt = (await tx.doc(GivenUp)).jobs[jobId];
+	return givenUpAt !== undefined && now - givenUpAt < GIVE_UP_COOLDOWN_MS;
+}
+
+async function rememberGiveUp(tx: Tx, jobId: string, now: number): Promise<void> {
+	const doc = await tx.doc(GivenUp);
+	const current = Object.entries(doc.jobs).filter(([, at]) => now - at < GIVE_UP_COOLDOWN_MS);
+	doc.jobs = Object.fromEntries([...current, [jobId, now]]);
 }
 
 // A deliver request stored before triage existed carries only the job id.
