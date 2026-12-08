@@ -69,6 +69,7 @@ class MusicAgent extends Chart {
 				securityContext: { ensureNonRoot: false, readOnlyRootFilesystem: false, allowPrivilegeEscalation: false },
 				envVariables: {
 					STATE_DB: kplus.EnvValue.fromValue(`${DATA_DIR}/agent.sqlite`),
+					CROSSROADS_PICKS: kplus.EnvValue.fromValue(`${DATA_DIR}/crossroads-picks.jsonl`),
 					MUSIC_AGENT_CONFIG: kplus.EnvValue.fromValue("/etc/music-agent/config.toml"),
 					HTTP_PORT: kplus.EnvValue.fromValue(String(HARNESS_PORT)),
 					SLSK_LISTEN_PORT: kplus.EnvValue.fromValue(String(SLSK_PORT)),

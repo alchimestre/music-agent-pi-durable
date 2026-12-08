@@ -16,7 +16,7 @@ export const MacResult = defineSignal({
 	}),
 });
 
-// Without this bound a model answering `retry` every time would search the network back to back for ever.
+// Without this bound a pass failing every time would be retried for ever.
 const MAX_PASSES_PER_SNAPSHOT = 6;
 const HOUR_MS = 3_600_000;
 // Peers that were offline come back, so a job given up on is searched again after this long even unchanged.
@@ -40,7 +40,7 @@ export type LoopInput = { source: string; pollMs: number; retryMs: number };
 type Checkpoint =
 	| { phase: "ask"; seq: number; request: MacRequest }
 	| { phase: "answered"; seq: number; request: MacRequest }
-	| { phase: "acquire"; seq: number; jobId: string; searched: boolean; forget?: boolean; passes?: number }
+	| { phase: "acquire"; seq: number; jobId: string; searched: boolean; passes?: number }
 	| ({ phase: "triage"; seq: number } & Pass)
 	| { phase: "decided"; seq: number; jobId: string; passes: number }
 	| { phase: "settle"; seq: number; jobId: string; passes: number; after: Action };
@@ -97,12 +97,14 @@ export const PlaylistLoop = defineTask<LoopInput, Checkpoint, null>({
 		},
 		triage: async (task, runtime, context) => {
 			const { seq, jobId, passes, report, failed } = task.state.checkpoint as Extract<Checkpoint, { phase: "triage" }>;
+			if (failed || (await reviewCount(jobId, context)) === 0) {
+				const action = nextStep(passes, failed ?? false);
+				console.log(`triage of ${jobId}: ${action} (${failed ? "the pass failed" : "nothing waits for review"})`);
+				return runtime.commit((tx) => afterTriage(tx, task.input, runtime, { jobId, passes }, action, seq + 1), context);
+			}
 			const conversation = await runtime.conversation(runtime.conversationId, context);
 			if (conversation === undefined) throw new Error("the loop's conversation is gone");
-			const outcome = failed
-				? "It failed, so nothing from it was processed."
-				: "It finished; the Mac imports its results into the collections on its own schedule.";
-			const content = `Job ${jobId}, pass ${passes} of at most ${MAX_PASSES_PER_SNAPSHOT}. ${outcome} Its output ended with:\n\n${report}`;
+			const content = `Job ${jobId}, pass ${passes}. It finished and left tracks for review. Its output ended with:\n\n${report}`;
 			return runtime.commit(async (tx) => {
 				await conversation.admit(tx, {
 					type: "input",
@@ -110,7 +112,7 @@ export const PlaylistLoop = defineTask<LoopInput, Checkpoint, null>({
 					requestId: triageKey(seq),
 					notify: { taskId: task.id, key: triageKey(seq) },
 				});
-				Object.assign(await tx.doc(Decision), { jobId, action: null, reason: "", accepted: false });
+				Object.assign(await tx.doc(Decision), { jobId, accepted: false });
 				return {
 					status: "sleeping",
 					signals: [SubmissionSettled.key(triageKey(seq))],
@@ -121,8 +123,8 @@ export const PlaylistLoop = defineTask<LoopInput, Checkpoint, null>({
 		decided: (task, runtime, context) => {
 			const { seq, jobId, passes } = task.state.checkpoint as Extract<Checkpoint, { phase: "decided" }>;
 			return runtime.commit(async (tx) => {
-				const { action, accepted } = await takeDecision(tx, jobId);
-				const pass = { jobId, passes, after: clampToBudget(action, passes) };
+				const accepted = await takeAccepted(tx, jobId);
+				const pass = { jobId, passes, after: nextStep(passes, false) };
 				if (accepted) return { status: "running", checkpoint: { phase: "settle", seq: seq + 1, ...pass } };
 				return afterTriage(tx, task.input, runtime, pass, pass.after, seq + 1);
 			}, context);
@@ -152,10 +154,10 @@ function snapshotAsk(input: LoopInput, seq: number) {
 }
 
 async function afterTriage(tx: Tx, input: LoopInput, runtime: Runtime, pass: { jobId: string; passes?: number }, action: Action, seq: number) {
-	const again = { phase: "acquire", seq, jobId: pass.jobId, searched: true, passes: pass.passes ?? 1 } as const;
-	if (action === "retry") return { status: "running", checkpoint: again } as const;
-	if (action === "forget_tried") return { status: "running", checkpoint: { ...again, forget: true } } as const;
-	if (action === "wait") return { status: "sleeping", until: runtime.now() + input.retryMs, checkpoint: again } as const;
+	if (action === "wait") {
+		const again = { phase: "acquire", seq, jobId: pass.jobId, searched: true, passes: pass.passes ?? 1 } as const;
+		return { status: "sleeping", until: runtime.now() + input.retryMs, checkpoint: again } as const;
+	}
 	await rememberGiveUp(tx, pass.jobId, runtime.now());
 	return { status: "sleeping", until: runtime.now() + input.pollMs, checkpoint: snapshotAsk(input, seq) } as const;
 }
@@ -171,28 +173,44 @@ async function rememberGiveUp(tx: Tx, jobId: string, now: number): Promise<void>
 	doc.jobs = Object.fromEntries([...current, [jobId, now]]);
 }
 
+// A failed pass is retried later, up to the budget; a finished one has been searched as far as it goes.
+function nextStep(passes: number, failed: boolean): Action {
+	return failed && passes < MAX_PASSES_PER_SNAPSHOT ? "wait" : "give_up";
+}
+
+async function reviewCount(jobId: string, context: Context): Promise<number | undefined> {
+	const result = await runMusicAgent(["status", "--job", jobId, "--json"], context, { whole: true });
+	return result.code === 0 ? parseReviewCount(result.tail) : undefined;
+}
+
+function parseReviewCount(statusJson: string): number | undefined {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(statusJson);
+	} catch {
+		return undefined;
+	}
+	const counts = parsed && typeof parsed === "object" && "counts" in parsed ? parsed.counts : undefined;
+	const review = counts && typeof counts === "object" && "review" in counts ? counts.review : undefined;
+	return typeof review === "number" ? review : undefined;
+}
+
 // A deliver request stored before triage existed carries only the job id.
 function passOf(request: { jobId: string } & Partial<Pass>): Pass {
 	return { jobId: request.jobId, passes: request.passes ?? 1, report: request.report ?? "(no pass output kept)" };
 }
 
-// No `decide` call means wait, the cautious choice.
-async function takeDecision(tx: Tx, jobId: string): Promise<{ action: Action; accepted: boolean }> {
+async function takeAccepted(tx: Tx, jobId: string): Promise<boolean> {
 	const decision = await tx.doc(Decision);
-	const action = decision.jobId === jobId && decision.action !== null ? decision.action : "wait";
 	const accepted = decision.jobId === jobId && decision.accepted;
-	console.log(`triage of ${jobId}: ${action}${accepted ? " after review accepts" : ""}${decision.reason ? ` (${decision.reason})` : ""}`);
-	Object.assign(decision, { jobId: null, action: null, reason: "", accepted: false });
-	return { action, accepted };
-}
-
-function clampToBudget(action: Action, passes: number): Action {
-	return passes >= MAX_PASSES_PER_SNAPSHOT && action !== "give_up" ? "give_up" : action;
+	console.log(`triage of ${jobId}: give_up${accepted ? " after review accepts" : " after review"}`);
+	Object.assign(decision, { jobId: null, accepted: false });
+	return accepted;
 }
 
 // Both stages resume by job id, so a phase rerun after a crash or a pause continues the same run.
 async function acquireAndProcess(checkpoint: Extract<Checkpoint, { phase: "acquire" }>, context: Context) {
-	const flags = [...(checkpoint.searched ? ["--retry"] : []), ...(checkpoint.forget ? ["--forget-tried"] : [])];
+	const flags = checkpoint.searched ? ["--retry"] : [];
 	const acquired = await runMusicAgent(["acquire", "--job", checkpoint.jobId, ...flags], context);
 	if (acquired.code !== 0) return acquired;
 	return runMusicAgent(["process", "--job", checkpoint.jobId], context);

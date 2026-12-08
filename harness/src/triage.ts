@@ -1,12 +1,16 @@
+import { appendFile } from "node:fs/promises";
 import type { Context } from "@earendil-works/chord/context";
 import { createProvider, envApiKeyAuth, type Model } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { defineDoc, defineExtension, defineTool, type ToolExecutionApi as ToolApi } from "@earendil-works/pi-durable";
-import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { obj, opt, str } from "@earendil-works/pi-schema";
 import { runMusicAgent } from "./music-agent.ts";
 
-export const ACTIONS = ["retry", "forget_tried", "wait", "give_up"] as const;
-export type Action = (typeof ACTIONS)[number];
+export type Action = "wait" | "give_up";
+
+const PICKS_PATH = process.env.CROSSROADS_PICKS ?? "crossroads-picks.jsonl";
+const PICK_KIND = "decision:review";
+const CHOICES = ["accept", "skip", "not_found"] as const;
 
 export const MODEL = { provider: "llamacpp", modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL" } as const;
 export const DEFAULT_LLAMA_URL = "https://gpu-server:8080/v1";
@@ -17,26 +21,19 @@ export const THINKING = "medium" as const;
 export const MAX_TURNS = 30;
 
 export const INSTRUCTIONS = `You run unattended inside a music download loop. Each message reports one acquire + process pass of a
-music-agent job, and says whether it finished. Do two things, then stop:
-1. Work the job's review queue: call review without arguments to list it, then settle each listed track with accept (IDX or IDX:N
-   for candidate N), skip, or not_found. Accept only a candidate whose artist, title, version and duration match the
-   requested track; prefer lossless. Use not_found when no candidate is that track. Leave a track you are unsure of.
-2. Call decide once with the next step for the tracks still missing:
-   - retry: search again now; new peers may have come online.
-   - forget_tried: search again now and ask again peers that failed before; use when earlier failures look transient
-     (peer offline, socket closed, timeouts), not when peers refused.
-   - wait: search again later; use when the network or the daemon misbehaved.
-   - give_up: stop searching this job until the next playlist snapshot; use when the missing tracks have no usable
-     offers or another pass would only repeat the last one.
-Call status for failure reasons when the pass output is not enough. Keep the reason to one sentence.`;
+music-agent job whose review queue holds tracks. Work the queue, then stop:
+call review without arguments to list it, then settle each listed track with accept (IDX or IDX:N for candidate N),
+skip, or not_found. Accept only a candidate whose artist, title, version and duration match the requested track;
+prefer lossless. Use not_found when no candidate is that track. Leave a track you are unsure of.
+Call status for failure reasons when the listing is not enough.`;
 
-export type DecisionState = { jobId: string | null; action: Action | null; reason: string; accepted: boolean };
+export type DecisionState = { jobId: string | null; accepted: boolean };
 
 export const Decision = defineDoc<DecisionState>({
 	kind: "music.decision",
 	version: 1,
 	scope: "session",
-	initial: () => ({ jobId: null, action: null, reason: "", accepted: false }),
+	initial: () => ({ jobId: null, accepted: false }),
 	checkpointWhen: () => true,
 });
 
@@ -64,7 +61,13 @@ const review = defineTool({
 			...(args.skip ? ["--skip", args.skip] : []),
 			...(args.not_found ? ["--not-found", args.not_found] : []),
 		];
-		const result = await runMusicAgent(["review", "--job", jobId, ...(flags.length ? flags : ["--list"])], context);
+		if (!flags.length) {
+			const listing = await runMusicAgent(["review", "--job", jobId, "--list"], context);
+			return { output: text(listing.tail), isError: listing.code !== 0 };
+		}
+		const before = await runMusicAgent(["review", "--job", jobId, "--list"], context, { whole: true });
+		const result = await runMusicAgent(["review", "--job", jobId, ...flags], context);
+		if (result.code === 0) await logPicks(args, before.tail, jobId);
 		if (args.accept && result.code === 0) {
 			await api.commit(async (tx) => {
 				(await tx.doc(Decision)).accepted = true;
@@ -73,6 +76,28 @@ const review = defineTool({
 		return { output: text(result.tail), isError: result.code !== 0 };
 	},
 });
+
+// One line per settled track, in the shape the crossroads pilot reads: the queue entry the model saw, and its answer.
+async function logPicks(args: Partial<Record<(typeof CHOICES)[number], string>>, listing: string, jobId: string): Promise<void> {
+	const lines = CHOICES.flatMap((choice) =>
+		(args[choice] ?? "").split(",").flatMap((item) => {
+			const [idx, candidate] = item.trim().split(":");
+			const input = queueEntry(listing, idx);
+			if (input === undefined) return [];
+			return [JSON.stringify({ kind: PICK_KIND, choice, candidate, jobId, decider: MODEL.modelId, input })];
+		}),
+	);
+	if (lines.length) await appendFile(PICKS_PATH, `${lines.join("\n")}\n`);
+}
+
+// An entry is its `  [IDX] …` heading plus the deeper-indented reason and candidate lines under it.
+function queueEntry(listing: string, idx: string): string | undefined {
+	const lines = listing.split("\n");
+	const start = lines.findIndex((line) => line.startsWith(`  [${idx}] `));
+	if (start === -1) return undefined;
+	const end = lines.findIndex((line, at) => at > start && !line.startsWith("    "));
+	return lines.slice(start, end === -1 ? undefined : end).join("\n");
+}
 
 const status = defineTool({
 	name: "status",
@@ -84,21 +109,7 @@ const status = defineTool({
 	},
 });
 
-const decide = defineTool({
-	name: "decide",
-	description: "Choose the loop's next step for this job. Call once, last.",
-	parameters: obj({ action: oneOf(ACTIONS), reason: str() }),
-	execute: async (args, api, context) => {
-		await api.commit(async (tx) => {
-			const decision = await tx.doc(Decision);
-			decision.action = args.action;
-			decision.reason = args.reason;
-		}, context);
-		return { output: text(`${args.action}: ${args.reason}`), control: { terminate: true } };
-	},
-});
-
-export const Triage = defineExtension({ name: "music-triage", tools: [review, status, decide] });
+export const Triage = defineExtension({ name: "music-triage", tools: [review, status] });
 
 export function llamaProvider(baseUrl: string) {
 	const model: Model<"openai-completions"> = {

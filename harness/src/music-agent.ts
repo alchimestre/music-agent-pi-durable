@@ -8,7 +8,8 @@ const TAIL_CHARS = 6000;
 export type RunResult = { code: number; tail: string };
 
 // SIGINT, not SIGTERM: Python unwinds KeyboardInterrupt through its locks and finally blocks; SIGTERM skips them.
-export function runMusicAgent(args: string[], context: Context): Promise<RunResult> {
+// `whole` keeps all of stdout and echoes nothing, for output the harness parses rather than shows.
+export function runMusicAgent(args: string[], context: Context, { whole = false } = {}): Promise<RunResult> {
 	const configArgs = configPath ? ["--config", configPath] : [];
 	const child = spawn(command, [...args, ...configArgs], {
 		stdio: ["ignore", "pipe", "pipe"],
@@ -20,8 +21,13 @@ export function runMusicAgent(args: string[], context: Context): Promise<RunResu
 		sink.write(chunk);
 		tail = (tail + chunk.toString()).slice(-TAIL_CHARS);
 	};
-	child.stdout.on("data", (chunk: Buffer) => keep(chunk, process.stdout));
-	child.stderr.on("data", (chunk: Buffer) => keep(chunk, process.stderr));
+	if (whole) {
+		child.stdout.on("data", (chunk: Buffer) => { tail += chunk.toString(); });
+		child.stderr.on("data", (chunk: Buffer) => process.stderr.write(chunk));
+	} else {
+		child.stdout.on("data", (chunk: Buffer) => keep(chunk, process.stdout));
+		child.stderr.on("data", (chunk: Buffer) => keep(chunk, process.stderr));
+	}
 	const { promise, resolve, reject } = Promise.withResolvers<RunResult>();
 	child.once("error", reject);
 	child.once("close", (code) => {

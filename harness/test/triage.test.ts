@@ -11,9 +11,24 @@ import { configure, createRegistry, defineExtension, Harness, MemoryStorage, typ
 const dir = await mkdtemp(join(tmpdir(), "triage-"));
 const calls = join(dir, "calls.log");
 const fake = join(dir, "music-agent");
-await writeFile(fake, `#!/bin/sh\necho "$*" >> ${calls}\necho "ok $1"\n`);
+const picks = join(dir, "picks.jsonl");
+const queueEntry = "  [3] A - B — reference 3:00\n      1. flac   3:00 +0s  peer  A - B.flac";
+// J1 leaves one track for review; every other job leaves none.
+await writeFile(
+	fake,
+	`#!/bin/sh
+echo "$*" >> ${calls}
+case "$1 $2 $3 $4" in
+"status --job J1 --json") echo '{"counts":{"review":1}}' ;;
+"status --job "*" --json") echo '{"counts":{"review":0}}' ;;
+"review --job J1 --list") printf '1 needs a decision:\\n\\n${queueEntry.replaceAll("\n", "\\n")}\\n' ;;
+*) echo "ok $1" ;;
+esac
+`,
+);
 await chmod(fake, 0o755);
 process.env.MUSIC_AGENT = fake;
+process.env.CROSSROADS_PICKS = picks;
 // Dynamic: the loop reads MUSIC_AGENT when its module loads, so the fake must be set first.
 const { MacResult, PlaylistLoop } = await import("../src/playlist-loop.ts");
 const { MODEL, Triage } = await import("../src/triage.ts");
@@ -22,7 +37,7 @@ test("review accepts are processed and delivered before give_up returns to polli
 	const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }] });
 	faux.setResponses([
 		fauxAssistantMessage(fauxToolCall("review", { accept: "3" }), { stopReason: "toolUse" }),
-		fauxAssistantMessage(fauxToolCall("decide", { action: "give_up", reason: "nothing left" }), { stopReason: "toolUse" }),
+		fauxAssistantMessage("settled"),
 	]);
 	const models = createModels();
 	models.setProvider(faux.provider);
@@ -51,12 +66,13 @@ test("review accepts are processed and delivered before give_up returns to polli
 	const accept = log.findIndex((line) => line.startsWith("review --job J1 --accept 3"));
 	assert.ok(accept > 0, log.join("\n"));
 	assert.ok(log.slice(accept + 1).some((line) => line.startsWith("process --job J1")), log.join("\n"));
+	const pick = JSON.parse((await readFile(picks, "utf8")).trim());
+	assert.deepEqual([pick.kind, pick.choice, pick.jobId, pick.input], ["decision:review", "accept", "J1", queueEntry]);
 	await harness.close(context);
 });
 
-test("a job given up on is not searched again until the playlist changes", async () => {
+test("a job with nothing to review is given up on without the model, and not searched again until the playlist changes", async () => {
 	const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }] });
-	faux.setResponses([fauxAssistantMessage(fauxToolCall("decide", { action: "give_up", reason: "same as before" }), { stopReason: "toolUse" })]);
 	const models = createModels();
 	models.setProvider(faux.provider);
 	const registry = createRegistry();
