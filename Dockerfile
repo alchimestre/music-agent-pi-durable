@@ -4,7 +4,7 @@ FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
 FROM node:24-alpine3.22
 ARG TARGETARCH
 ARG SOULSEEK_RS_VERSION=21.0.0
-ARG MUSIC_AGENT_REF=34a5fbc66b71703795415b58de462486ca09b7f5
+ARG MUSIC_AGENT_REF=960d00bebee68e327788d27d6e7f2fe2511209c1
 
 # Real lsof: BusyBox's ignores -i/-t, and music-agent's port check then reads every open file as a port holder.
 RUN apk add --no-cache ca-certificates curl ffmpeg chromaprint lsof
