@@ -25,7 +25,6 @@ export type LoopInput = { source: string; pollMs: number; retryMs: number };
 type Checkpoint =
 	| { phase: "snapshot"; seq: number }
 	| { phase: "acquire"; seq: number; jobId: string; searched: boolean; passes?: number }
-	| ({ phase: "deliver"; seq: number; after?: Action } & Pass)
 	| ({ phase: "triage"; seq: number } & Pass)
 	| { phase: "decided"; seq: number; jobId: string; passes: number }
 	| { phase: "settle"; seq: number; jobId: string; passes: number; after: Action };
@@ -64,17 +63,7 @@ export const PlaylistLoop = defineTask<LoopInput, Checkpoint, null>({
 			const passes = (checkpoint.passes ?? 0) + 1;
 			const result = await acquireAndProcess(checkpoint, context);
 			const pass = { jobId: checkpoint.jobId, passes, report: result.tail };
-			if (result.code !== 0) return next_(runtime, { phase: "triage", seq: checkpoint.seq, ...pass, failed: true }, context);
-			return next_(runtime, { phase: "deliver", seq: checkpoint.seq, ...pass }, context);
-		},
-		// Removes from the playlist what the pass placed in the lanes; a refusal leaves the tracks for the next pass.
-		deliver: async (task, runtime, context) => {
-			const { seq, after, jobId, passes, report } = task.state.checkpoint as Extract<Checkpoint, { phase: "deliver" }>;
-			const pass = { jobId, passes, report };
-			const removed = await runMusicAgent(["spotify", "reconcile", "--job", pass.jobId, "--apply"], context);
-			if (removed.code !== 0) console.log(`playlist cleanup of ${pass.jobId} refused; tracks stay listed`);
-			if (after !== undefined) return runtime.commit((tx) => afterTriage(tx, task.input, runtime, pass, after, seq + 1), context);
-			return next_(runtime, { phase: "triage", seq: seq + 1, ...pass }, context);
+			return next_(runtime, { phase: "triage", seq: checkpoint.seq, ...pass, failed: result.code !== 0 }, context);
 		},
 		triage: async (task, runtime, context) => {
 			const { seq, jobId, passes, report, failed } = task.state.checkpoint as Extract<Checkpoint, { phase: "triage" }>;
@@ -113,8 +102,8 @@ export const PlaylistLoop = defineTask<LoopInput, Checkpoint, null>({
 		// Tracks accepted in review sit in staging until processed; give_up alone would strand them.
 		settle: async (task, runtime, context) => {
 			const { seq, jobId, passes, after } = task.state.checkpoint as Extract<Checkpoint, { phase: "settle" }>;
-			const result = await runMusicAgent(["process", "--job", jobId], context);
-			return next_(runtime, { phase: "deliver", seq, jobId, passes, report: result.tail, after }, context);
+			await runMusicAgent(["process", "--job", jobId], context);
+			return runtime.commit((tx) => afterTriage(tx, task.input, runtime, { jobId, passes }, after, seq + 1), context);
 		},
 	},
 	abort: (_task, runtime, context) =>

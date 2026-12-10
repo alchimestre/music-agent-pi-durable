@@ -40,7 +40,7 @@ process.env.CROSSROADS_PICKS = picks;
 const { PlaylistLoop } = await import("../src/playlist-loop.ts");
 const { MODEL, Triage } = await import("../src/triage.ts");
 
-test("review accepts are processed and removed from the playlist before give_up returns to polling", async () => {
+test("review accepts are processed before give_up returns to polling", async () => {
 	await writeFile(admits, "J1\n");
 	const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }] });
 	faux.setResponses([
@@ -57,7 +57,6 @@ test("review accepts are processed and removed from the playlist before give_up 
 	assert.ok(accept > 0, log.join("\n"));
 	const settled = log.findIndex((line, index) => index > accept && line.startsWith("process --job J1"));
 	assert.ok(settled > 0, log.join("\n"));
-	assert.ok(log.slice(settled + 1).some((line) => line.startsWith("spotify reconcile --job J1 --apply")), log.join("\n"));
 	const pick = JSON.parse((await readFile(picks, "utf8")).trim());
 	assert.deepEqual([pick.kind, pick.choice, pick.jobId, pick.input], ["decision:review", "accept", "J1", queueEntry]);
 	await harness.close(context);
