@@ -58,10 +58,12 @@ def clean_playlist(config: config_module.Config, source: str) -> None:
     rows, _vocabulary = library.read_database()
     collection = library.Library(rows, [])
     lossless = config.lossless.resolve()
-    held = sorted({uris[record.idx] for record in records
-                   if in_lane(collection.held(record.artist, record.title, record.duration_s), lossless)})
+    held = {uris[record.idx]: record.label for record in records
+            if in_lane(collection.held(record.artist, record.title, record.duration_s), lossless)}
     if held:
-        spotify_account.remove_tracks(playlist.uri, held)
+        spotify_account.remove_tracks(playlist.uri, sorted(held))
+    for uri, label in held.items():
+        print(f"playlist: removed {uri} {label}")
     print(f"playlist: removed {len(held)}, {len(set(uris.values())) - len(held)} still listed")
 
 
