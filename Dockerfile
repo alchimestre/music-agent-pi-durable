@@ -22,7 +22,10 @@ ADD "https://raw.githubusercontent.com/alchimestre/music-tagger/${MUSIC_TAGGER_R
 
 COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PROJECT_ENVIRONMENT=/opt/music-agent/.venv PATH=/opt/music-agent/.venv/bin:$PATH
-ADD --keep-git-dir=false "https://github.com/alchimestre/music-agent.git#${MUSIC_AGENT_REF}" /opt/music-agent
+# A tarball, not ADD of a git URL: the classic builder (Compose on the VM) cannot ADD from git.
+RUN mkdir /opt/music-agent \
+ && curl -fsSL "https://github.com/alchimestre/music-agent/archive/${MUSIC_AGENT_REF}.tar.gz" \
+  | tar -xz --strip-components=1 -C /opt/music-agent
 # frida ships glibc wheels only; pyrekordbox needs it just to extract rekordbox's key, which never runs here.
 RUN cd /opt/music-agent \
  && uv sync --locked --no-dev --no-editable --python 3.13 --no-install-package frida --no-install-package frida-tools \
