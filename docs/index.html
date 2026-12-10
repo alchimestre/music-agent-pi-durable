@@ -41,7 +41,8 @@ flowchart LR
   GPU["gpu-server<br/>llama.cpp, Qwen"]
   H --> MA
   H -->|"triage"| GPU
-  MA -->|"admit, reconcile"| SP
+  MA -->|"admit"| SP
+  ING -->|"remove held tracks"| SP
   MA <-->|"port 30020"| SLSK
   MA -->|"acquire, process"| LL
   MA --> LY
@@ -57,11 +58,10 @@ flowchart LR
 <h2>Where does what</h2>
 <table>
 <tr><th>Where</th><th>Does</th><th>Needs</th></tr>
-<tr><td>Freebox VM (<code>music-agent</code> service)</td><td>Snapshot the playlist, acquire and process tracks, remove delivered tracks from the playlist, triage the review queue</td><td>Soulseek account, spogo cookies, the Freebox share mounted</td></tr>
+<tr><td>Freebox VM (<code>music-agent</code> service)</td><td>Snapshot the playlist, acquire and process tracks, triage the review queue</td><td>Soulseek account, spogo cookies, the Freebox share mounted</td></tr>
 <tr><td>gpu-server</td><td>Serves Qwen through llama.cpp for triage</td><td>Reachable at <code>LLAMA_URL</code></td></tr>
-<tr><td>Mac</td><td>Copy the lanes, add new files to rekordbox and Traktor</td><td>The rekordbox and Traktor collections, the Freebox share mounted</td></tr>
+<tr><td>Mac</td><td>Copy the lanes, add new files to rekordbox and Traktor, remove from the playlist what rekordbox holds in the lossless lane</td><td>The rekordbox and Traktor collections, the Freebox share mounted, spogo cookies</td></tr>
 </table>
-<p class="note">A track is delivered when it is in a lane. The Mac never reads or changes the playlist.</p>
 </section>
 
 <section>

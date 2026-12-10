@@ -14,7 +14,7 @@ mermaid.initialize({ startOnLoad: true, theme: matchMedia("(prefers-color-scheme
 <nav><a href="index.html">Overview</a><a href="vm.html">VM deployment</a><a href="pi-durable.html">pi-durable harness</a><a href="mac-worker.html" aria-current="page">Mac ingest</a></nav>
 <main>
 <h1>Mac ingest</h1>
-<p class="lead">A launchd job copies the Freebox lanes to the Mac, then adds the new files to rekordbox and Traktor. It runs every 300 seconds by default.</p>
+<p class="lead">A launchd job copies the Freebox lanes to the Mac, adds the new files to rekordbox and Traktor, then removes from the Spotify playlist the tracks rekordbox holds in the lossless lane. It runs every 300 seconds by default.</p>
 
 <section>
 <h2>One run</h2>
@@ -26,9 +26,12 @@ flowchart TD
   COPY -->|"rsync fails"| FAIL["exit 1"]
   COPY -->|"ok"| RB["music-agent backfill --apply<br/>rekordbox"]
   RB --> TR["traktor-nml apply<br/>Traktor"]
-  TR --> DONE["exit 0"]
+  TR -->|"either failed"| DONE["exit 0"]
+  TR -->|"both ok"| SP["read PLAYLIST through spogo<br/>remove tracks held in the lossless lane"]
+  SP -->|"spogo fails"| FAIL
+  SP --> DONE
 </pre>
-<p class="note">rekordbox and Traktor results are logged, not checked. Only an rsync failure changes the exit code. A collection whose app is open refuses the write, and the next run retries.</p>
+<p class="note">The playlist changes only after both collections took every lane file. A collection whose app is open refuses the write, and the next run retries. A track held only as a lossy copy stays listed.</p>
 </section>
 
 <section>
@@ -38,6 +41,7 @@ flowchart TD
 <tr><td>Copy lanes</td><td><code>rsync -rt --exclude '.*' SHARE/LANE/ MAC_LANE/</code></td><td>No <code>--delete</code>. Files removed or replaced on the share stay on the Mac. Unicode forms may differ between the share and the Mac, so nothing is deleted to match them.</td></tr>
 <tr><td>rekordbox</td><td><code>music-agent backfill --apply</code></td><td>Adds files missing from the collection. Adds <code>--config</code> when <code>MUSIC_AGENT_CONFIG</code> is set.</td></tr>
 <tr><td>Traktor</td><td><code>traktor-nml apply</code></td><td>Writes the Traktor collection.</td></tr>
+<tr><td>Playlist</td><td>spogo <code>playlist remove</code></td><td>Removes a track when rekordbox holds a row with the same title, credit and Spotify length (within music-agent's window) whose file is in the Mac's lossless lane.</td></tr>
 </table>
 </section>
 
@@ -45,12 +49,12 @@ flowchart TD
 <h2>Install</h2>
 <table>
 <tr><th>Action</th><th>Command</th></tr>
-<tr><td>Install, run every 300 seconds</td><td><code>mac-worker/install.sh LANES_SHARE [MUSIC_AGENT_DIR] [INTERVAL_SECONDS]</code></td></tr>
+<tr><td>Install, run every 300 seconds</td><td><code>mac-worker/install.sh LANES_SHARE PLAYLIST [MUSIC_AGENT_DIR] [INTERVAL_SECONDS]</code></td></tr>
 <tr><td>Run now</td><td><code>launchctl kickstart -k gui/$(id -u)/music-agent-pi-durable.worker</code></td></tr>
 <tr><td>Log</td><td><code>~/Library/Logs/music-agent-pi-durable.worker.log</code></td></tr>
 <tr><td>Remove</td><td><code>mac-worker/install.sh --uninstall</code></td></tr>
 </table>
-<p class="note"><code>LANES_SHARE</code> is the mounted Freebox share that holds the lanes. <code>MUSIC_AGENT_DIR</code> defaults to a <code>music-agent</code> checkout beside this repository. The launchd job sets only <code>LANES_SHARE</code> and <code>PATH</code>. <code>ingest.py</code> reads <code>MUSIC_AGENT_CONFIG</code> only when it is set.</p>
+<p class="note"><code>LANES_SHARE</code> is the mounted Freebox share that holds the lanes. <code>PLAYLIST</code> is the playlist the VM watches, as <code>spotify:playlist:ID</code>. <code>MUSIC_AGENT_DIR</code> defaults to a <code>music-agent</code> checkout beside this repository. The launchd job sets only <code>LANES_SHARE</code>, <code>PLAYLIST</code> and <code>PATH</code>. <code>ingest.py</code> reads <code>MUSIC_AGENT_CONFIG</code> only when it is set.</p>
 </section>
 
 <section>
@@ -58,7 +62,7 @@ flowchart TD
 <table>
 <tr><th>Never</th><th>Why</th></tr>
 <tr><td>Add <code>--delete</code> to the lane copy</td><td>It would remove local files that are not on the share</td></tr>
-<tr><td>Read exit 0 as proof that rekordbox or Traktor updated</td><td>Their results are logged, not checked</td></tr>
+<tr><td>Read exit 0 as proof that rekordbox or Traktor updated</td><td>Their results are logged; a failure only skips the playlist step</td></tr>
 <tr><td>Assume a run copied anything when the share is unmounted</td><td>A missing share exits 0 with nothing copied</td></tr>
 </table>
 </section>

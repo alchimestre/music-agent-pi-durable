@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install (or remove with --uninstall) a launchd job that runs ingest.py every INTERVAL seconds.
-# Usage: mac-worker/install.sh LANES_SHARE [MUSIC_AGENT_DIR] [INTERVAL_SECONDS]
+# Usage: mac-worker/install.sh LANES_SHARE PLAYLIST [MUSIC_AGENT_DIR] [INTERVAL_SECONDS]
 set -eu
 
 label="music-agent-pi-durable.worker"
@@ -15,12 +15,13 @@ if [ "${1:-}" = "--uninstall" ]; then
 fi
 
 share="${1:?pass the mounted Freebox share that holds the lanes}"
+playlist="${2:?pass the Spotify playlist to clean, for example spotify:playlist:<id>}"
 here=$(cd "$(dirname "$0")" && pwd)
-music_agent_dir=$(cd "${2:-$here/../../music-agent}" && pwd)
-interval="${3:-300}"
+music_agent_dir=$(cd "${3:-$here/../../music-agent}" && pwd)
+interval="${4:-300}"
 log="$HOME/Library/Logs/$label.log"
 # rsync first: macOS's own fails on some names on an SMB share.
-search_path="$(dirname "$(command -v rsync)"):$(dirname "$(command -v uv)"):/usr/bin:/bin"
+search_path="$(dirname "$(command -v rsync)"):$(dirname "$(command -v uv)"):$(dirname "$(command -v spogo)"):/usr/bin:/bin"
 
 run="exec uv run --quiet --directory '$music_agent_dir' python '$here/ingest.py'"
 
@@ -37,6 +38,7 @@ cat > "$plist" <<EOF
 	<dict>
 		<key>PATH</key><string>$search_path</string>
 		<key>LANES_SHARE</key><string>$share</string>
+		<key>PLAYLIST</key><string>$playlist</string>
 	</dict>
 	<key>StartInterval</key><integer>$interval</integer>
 	<key>RunAtLoad</key><true/>

@@ -48,28 +48,24 @@ stateDiagram-v2
   snapshot --> snapshot: admit failed, sleep RETRY_MINUTES
   snapshot --> snapshot: finished or given up under 24 h and unchanged, sleep POLL_MINUTES
   snapshot --> acquire: job admitted
-  acquire --> triage: acquire or process failed
-  acquire --> deliver: both succeeded
-  deliver --> triage: no settle pending
-  deliver --> after: after settle
+  acquire --> triage: pass done or failed
   triage --> after: pass failed or queue empty
   triage --> decided: queue not empty
   decided --> settle: a track accepted
   decided --> after: nothing accepted
-  settle --> deliver: process --job done
+  settle --> after: process --job done
   after --> acquire: wait, sleep RETRY_MINUTES, acquire --retry
   after --> snapshot: give_up, remember job, sleep POLL_MINUTES
 </pre>
 <table>
 <tr><th>Phase</th><th>Does</th><th>Next</th></tr>
 <tr><td><code>snapshot</code></td><td><code>music-agent spotify admit SOURCE</code> returns the job id, <code>finished</code> and <code>searched</code></td><td><code>acquire</code>, or sleep</td></tr>
-<tr><td><code>acquire</code></td><td><code>acquire --job ID</code> (with <code>--retry</code> after a wait), then <code>process --job ID</code></td><td><code>deliver</code>, or <code>triage</code> with <code>failed</code></td></tr>
-<tr><td><code>deliver</code></td><td><code>spotify reconcile --job ID --apply</code> removes tracks placed in the lanes from the playlist. A refusal leaves them listed</td><td><code>triage</code>, or the action from <code>after</code></td></tr>
+<tr><td><code>acquire</code></td><td><code>acquire --job ID</code> (with <code>--retry</code> after a wait), then <code>process --job ID</code></td><td><code>triage</code>, with <code>failed</code> when either fails</td></tr>
 <tr><td><code>triage</code></td><td>A failed pass or an empty review queue goes to the action step. Otherwise posts the pass report to the triage conversation</td><td><code>decided</code>, or the action step</td></tr>
 <tr><td><code>decided</code></td><td>Reads whether the triage model accepted a track</td><td><code>settle</code>, or the action step</td></tr>
-<tr><td><code>settle</code></td><td><code>process --job ID</code> for accepted tracks, which sit in staging until processed</td><td><code>deliver</code></td></tr>
+<tr><td><code>settle</code></td><td><code>process --job ID</code> for accepted tracks, which sit in staging until processed</td><td>The action step</td></tr>
 </table>
-<p class="note">Action step, not a phase: <code>wait</code> sleeps <code>RETRY_MINUTES</code> and acquires again with <code>--retry</code>. <code>give_up</code> records the job in <code>GivenUp</code> and sleeps <code>POLL_MINUTES</code>. A failed pass waits at most 6 times per snapshot. A job id given up on is not searched again for 24 hours while its tracklist is unchanged.</p>
+<p class="note">Action step, not a phase: <code>wait</code> sleeps <code>RETRY_MINUTES</code> and acquires again with <code>--retry</code>. <code>give_up</code> records the job in <code>GivenUp</code> and sleeps <code>POLL_MINUTES</code>. A failed pass waits at most 6 times per snapshot. A job id given up on is not searched again for 24 hours while its tracklist is unchanged. The loop never changes the playlist: the Mac ingest removes tracks.</p>
 </section>
 
 <section>
@@ -96,13 +92,11 @@ sequenceDiagram
   L->>M: spotify admit SOURCE
   M-->>L: job_id, finished, searched
   L->>M: acquire --job ID, process --job ID
-  L->>M: spotify reconcile --job ID --apply
   L->>M: status --job ID --json
   opt review queue not empty
     L->>T: pass report
     T->>M: review accept, skip or not_found
     L->>M: process --job ID, if accepted
-    L->>M: spotify reconcile --job ID --apply
   end
   L->>L: remember job, sleep POLL_MINUTES
 </pre>

@@ -1,9 +1,9 @@
-"""Copy what the VM adds to the lanes on the Freebox share into this Mac's lanes, then give each new file a
-row in rekordbox and Traktor.
+"""Copy what the VM adds to the lanes on the Freebox share into this Mac's lanes, give each new file a row in
+rekordbox and Traktor, then remove from the Spotify playlist what the collections now hold.
 
-Runs inside music-agent's environment, where its config, rekordbox's process check and traktor-nml work.
+Runs inside music-agent's environment, where its config, rekordbox's process check, traktor-nml and spogo work.
 A collection whose app is open refuses the write; the next run retries it, since both steps add only what
-the collection lacks.
+the collection lacks, and the playlist is left alone until both have succeeded.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from music_agent import config as config_module
+from music_agent import config as config_module, library, spotify_account, spotify_source
 
 STALL_SECONDS = 120
 
@@ -34,9 +34,39 @@ def main() -> int:
                        f"{source}/", f"{lane}/")
         if not mirrored:
             return 1
-    run("music-agent", "backfill", "--apply", *(["--config", config_file] if config_file else []))
-    run(*config.traktor_command, "apply")
+    rekordbox = run("music-agent", "backfill", "--apply", *(["--config", config_file] if config_file else []))
+    traktor = run(*config.traktor_command, "apply")
+    if not (rekordbox and traktor):
+        return 0
+    try:
+        clean_playlist(config, os.environ["PLAYLIST"])
+    except spotify_account.SpotifyAccountError as error:
+        print(f"playlist left as is: {error}")
+        return 1
     return 0
+
+
+def clean_playlist(config: config_module.Config, source: str) -> None:
+    """Remove each track rekordbox holds at its Spotify length as a file in the lossless lane.
+
+    Called only after traktor-nml took every lane file, so that file is in Traktor too. A lossy copy keeps
+    the track listed: the VM is still looking for a lossless one.
+    """
+    playlist = spotify_source.resolve(source)
+    payload, records = spotify_source._source_snapshot(playlist)
+    uris = {entry["idx"]: entry["uri"] for entry in payload["entries"]}
+    rows, _vocabulary = library.read_database()
+    collection = library.Library(rows, [])
+    lossless = config.lossless.resolve()
+    held = sorted({uris[record.idx] for record in records
+                   if in_lane(collection.held(record.artist, record.title, record.duration_s), lossless)})
+    if held:
+        spotify_account.remove_tracks(playlist.uri, held)
+    print(f"playlist: removed {len(held)}, {len(set(uris.values())) - len(held)} still listed")
+
+
+def in_lane(row: library.Held | None, lane: Path) -> bool:
+    return row is not None and bool(row.path) and Path(row.path).resolve().is_relative_to(lane)
 
 
 def run(*command: str) -> bool:
