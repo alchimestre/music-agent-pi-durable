@@ -15,6 +15,8 @@ from pathlib import Path
 
 from music_agent import config as config_module
 
+STALL_SECONDS = 120
+
 
 def main() -> int:
     share = Path(os.environ["LANES_SHARE"])
@@ -28,7 +30,7 @@ def main() -> int:
         # No --delete: the share names files in decomposed Unicode, this Mac in composed, so rsync would take
         # every accented local name for an extra and delete it. A file an upgrade replaced stays here.
         # The VM normalizes in a scratch folder inside the lane; a copy taken mid-pass would strand it here.
-        mirrored = run("rsync", "-rt", "--exclude", ".*", "--exclude", "music-agent-normalize-*",
+        mirrored = run("rsync", "-rt", f"--timeout={STALL_SECONDS}", "--exclude", ".*", "--exclude", "music-agent-normalize-*",
                        f"{source}/", f"{lane}/")
         if not mirrored:
             return 1
