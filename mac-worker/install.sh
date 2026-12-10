@@ -1,6 +1,6 @@
 #!/bin/sh
-# Install (or remove with --uninstall) a launchd job that runs worker.py every INTERVAL seconds.
-# Usage: mac-worker/install.sh [MUSIC_AGENT_DIR] [INTERVAL_SECONDS]
+# Install (or remove with --uninstall) a launchd job that runs ingest.py every INTERVAL seconds.
+# Usage: mac-worker/install.sh LANES_SHARE [MUSIC_AGENT_DIR] [INTERVAL_SECONDS]
 set -eu
 
 label="music-agent-pi-durable.worker"
@@ -14,17 +14,15 @@ if [ "${1:-}" = "--uninstall" ]; then
 	exit 0
 fi
 
+share="${1:?pass the mounted Freebox share that holds the lanes}"
 here=$(cd "$(dirname "$0")" && pwd)
-music_agent_dir=$(cd "${1:-$here/../../music-agent}" && pwd)
-interval="${2:-300}"
+music_agent_dir=$(cd "${2:-$here/../../music-agent}" && pwd)
+interval="${3:-300}"
 log="$HOME/Library/Logs/$label.log"
-search_path="$(dirname "$(command -v uv)"):$(dirname "$(command -v kubectl)"):/usr/bin:/bin"
+# rsync first: macOS's own fails on some names on an SMB share.
+search_path="$(dirname "$(command -v rsync)"):$(dirname "$(command -v uv)"):/usr/bin:/bin"
 
-# The token is read from the cluster on every run, so it never sits on disk and a rotated secret just works.
-run="token=\$(kubectl --context orbstack -n music-agent get secret music-agent-credentials \
--o jsonpath={.data.HARNESS_TOKEN} 2>/dev/null | base64 -d) || token=''; \
-[ -n \"\$token\" ] || { echo 'cluster or secret unavailable'; exit 0; }; \
-HARNESS_TOKEN=\$token exec uv run --quiet --directory '$music_agent_dir' python '$here/worker.py'"
+run="exec uv run --quiet --directory '$music_agent_dir' python '$here/ingest.py'"
 
 mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
 cat > "$plist" <<EOF
@@ -36,7 +34,10 @@ cat > "$plist" <<EOF
 	<key>ProgramArguments</key>
 	<array><string>/bin/sh</string><string>-c</string><string>$run</string></array>
 	<key>EnvironmentVariables</key>
-	<dict><key>PATH</key><string>$search_path</string></dict>
+	<dict>
+		<key>PATH</key><string>$search_path</string>
+		<key>LANES_SHARE</key><string>$share</string>
+	</dict>
 	<key>StartInterval</key><integer>$interval</integer>
 	<key>RunAtLoad</key><true/>
 	<key>StandardOutPath</key><string>$log</string>

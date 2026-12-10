@@ -1,52 +1,31 @@
 # music-agent-pi-durable
 
-A pausable pod that watches a Spotify playlist and runs music-agent's acquire and process stages under a pi-durable harness. Import into rekordbox and Traktor, and removal from the playlist, run on the Mac through `mac-worker/worker.py`.
+A durable loop that watches a Spotify playlist and runs music-agent's acquire and process stages on a Freebox VM, writing tracks to lanes on the Freebox share and sharing them on Soulseek. A launchd job on the Mac copies new lane files home and adds them to rekordbox and Traktor.
 
 | Part | Runs | Does |
 |---|---|---|
-| `harness/` | pod (OrbStack k8s) | durable loop: wait for snapshot → `acquire` / `process --job` → wait for delivery → sleep `POLL_MINUTES` |
-| `mac-worker/worker.py` | Mac, inside music-agent's environment | answers the pending request: snapshot the playlist, or `import` then `spotify reconcile --apply` |
-| `chart/` | cdk8s | namespace, StatefulSet (1 replica), PVC for harness state, hostPath mounts of the lanes from music-agent's `config.toml`, NodePorts 30080 (API) and 30020 (Soulseek) |
+| `harness/` | VM, `music-agent` service of the freebox-vm stack | durable loop: `spotify admit` → `acquire` / `process --job` → `spotify reconcile --apply` → review triage → sleep `POLL_MINUTES` |
+| `vm/` | baked into the image | music-agent config (lanes on `/freebox`, state on `/data`, shares `Musiques` too) and spogo config |
+| `mac-worker/ingest.py` | Mac, inside music-agent's environment | copies the share's lanes into the Mac's lanes, then `music-agent backfill --apply` and `traktor-nml apply` |
 
-## Deploy
+## Deploy the VM side
 
-1. Build the image:
+The freebox-vm stack builds this repository's GitHub `main`; its README lists the variables and the Soulseek port forward.
 
-```sh
-docker build -t music-agent-harness:dev .
-```
-
-2. Create or update the secret (safe to rerun; a changed `PLAYLIST` replaces the loop on the next start):
+1. Merge to `main`.
+2. Run the stack playbook from the homelab repository's `freebox-vm/ansible`:
 
 ```sh
-kubectl create namespace music-agent --dry-run=client -o yaml | kubectl apply -f -
-set -a; . ../music-agent/.env; set +a
-token=$(kubectl -n music-agent get secret music-agent-credentials -o jsonpath='{.data.HARNESS_TOKEN}' 2>/dev/null | base64 -d)
-kubectl -n music-agent create secret generic music-agent-credentials \
-  --from-literal=HARNESS_TOKEN="${token:-$(openssl rand -hex 24)}" \
-  --from-literal=PLAYLIST="spotify:playlist:<id>" \
-  --from-literal=SLSK_USERNAME="$SLSK_USERNAME" --from-literal=SLSK_PASSWORD="$SLSK_PASSWORD" \
-  --from-literal=ACOUSTID_API_KEY="$ACOUSTID_API_KEY" --from-literal=MUSICBRAINZ_CONTACT="$MUSICBRAINZ_CONTACT" \
-  --from-literal=DISCOGS_TOKEN="$DISCOGS_TOKEN" --from-literal=LLAMA_API_KEY="$(cat ../homelab/llama-api-key)" \
-  --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n music-agent rollout restart sts
+ansible-playbook playbooks/stack.yml
 ```
 
-3. Synthesize and apply:
+## Mac ingest
 
-```sh
-cd chart && npm ci && MUSIC_AGENT_CONFIG=../../music-agent/config.toml LLAMA_TLS_CERT=../../homelab/llama-tls.crt npm run synth && kubectl apply -f dist/
-```
-
-4. Forward router port 30020 to the Mac, and enable OrbStack Settings > Kubernetes > "Expose services to local network devices".
-
-## Mac worker
-
-`worker.py` answers one pending request and exits. `install.sh` schedules it as launchd job `music-agent-pi-durable.worker`; each run reads `HARNESS_TOKEN` from the cluster secret.
+`ingest.py` runs once and exits. `install.sh` schedules it as launchd job `music-agent-pi-durable.worker`.
 
 | Action | Command |
 |---|---|
-| Install, every 300 s | `mac-worker/install.sh [MUSIC_AGENT_DIR] [SECONDS]` |
+| Install, every 300 s | `mac-worker/install.sh /Volumes/<share> [MUSIC_AGENT_DIR] [SECONDS]` |
 | Run now | `launchctl kickstart -k gui/$(id -u)/music-agent-pi-durable.worker` |
 | Log | `tail -f ~/Library/Logs/music-agent-pi-durable.worker.log` |
 | Remove | `mac-worker/install.sh --uninstall` |
@@ -55,14 +34,17 @@ cd chart && npm ci && MUSIC_AGENT_CONFIG=../../music-agent/config.toml LLAMA_TLS
 
 | Action | Command |
 |---|---|
-| Pause | `kubectl -n music-agent scale sts --all --replicas=0` |
-| Resume | `kubectl -n music-agent scale sts --all --replicas=1` |
-| Status | `curl -H "Authorization: Bearer $HARNESS_TOKEN" localhost:30080/status` |
+| Logs | `docker compose --project-directory /opt/stack logs -f music-agent` |
+| Pause | `docker compose --project-directory /opt/stack stop music-agent` |
+| Resume | `docker compose --project-directory /opt/stack start music-agent` |
+| Status | `docker compose --project-directory /opt/stack exec music-agent sh -c 'wget -qO- --header "Authorization: Bearer $HARNESS_TOKEN" localhost:8080/status'` |
 
 ## Limits
 
-- Never run Soulseek, or a music-agent pass, on the Mac while the pod runs: one account allows one client, and both write the same job directory.
-- The container runs as root (`ensureNonRoot: false`, no `runAsUser`): OrbStack shows the Mac folders as `root`-owned with mode `700`, so another UID cannot read the lanes. Files it writes appear on the Mac as your user.
-- The pod config sets `[export] targets = []`: pyrekordbox needs frida, which has no musl build, so held-track detection in the pod reads the lane directories only.
-- Keep `replicas` at 0 or 1: pi-durable storage has one writer and no cross-process lock.
+- Never run Soulseek, or a music-agent pass, on the Mac while the VM service runs: one account allows one client.
+- The share must be mounted on the Mac at the path given to `install.sh`; the lane folders there carry the same names as the Mac's lanes.
+- Ingest never deletes: a file the VM replaced with an upgrade stays in the Mac's lanes and collections.
+- `music-agent backfill` and `traktor-nml apply` refuse while rekordbox or Traktor is open; the next run retries.
+- The image skips frida (no musl build), so the VM never reads a collection; held-track detection reads the lanes only.
+- One loop per state database: keep a single `music-agent` container.
 - The pi-durable API is experimental; versions are pinned in `harness/package.json`.

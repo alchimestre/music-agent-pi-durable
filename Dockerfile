@@ -4,7 +4,9 @@ FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
 FROM node:24-alpine3.22
 ARG TARGETARCH
 ARG SOULSEEK_RS_VERSION=21.0.0
-ARG MUSIC_AGENT_REF=960d00bebee68e327788d27d6e7f2fe2511209c1
+ARG MUSIC_AGENT_REF=30156cdaf822fa1ab659169d262d6ae69603095c
+ARG SPOGO_VERSION=0.13.3
+ARG MUSIC_TAGGER_REF=119e843bd4c8d1260a6dcefef563c841012a31b0
 
 # Real lsof: BusyBox's ignores -i/-t, and music-agent's port check then reads every open file as a port holder.
 RUN apk add --no-cache ca-certificates curl ffmpeg chromaprint lsof
@@ -13,13 +15,22 @@ RUN arch=$([ "$TARGETARCH" = arm64 ] && echo aarch64 || echo x86_64) \
  && curl -fsSL "https://github.com/michel/soulseek-rs/releases/download/v${SOULSEEK_RS_VERSION}/soulseek-rs-v${SOULSEEK_RS_VERSION}-${arch}-unknown-linux-musl.tar.gz" \
   | tar -xz -C /usr/local/bin soulseek-rs
 
+RUN curl -fsSL "https://github.com/openclaw/spogo/releases/download/v${SPOGO_VERSION}/spogo_${SPOGO_VERSION}_linux_${TARGETARCH}.tar.gz" \
+  | tar -xz -C /usr/local/bin ./spogo
+ADD "https://raw.githubusercontent.com/alchimestre/music-tagger/${MUSIC_TAGGER_REF}/skills/music-tagger/taxonomy.json" /opt/music-tagger/taxonomy.json
+
 COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PROJECT_ENVIRONMENT=/opt/music-agent/.venv PATH=/opt/music-agent/.venv/bin:$PATH
 ADD --keep-git-dir=false "https://github.com/alchimestre/music-agent.git#${MUSIC_AGENT_REF}" /opt/music-agent
-# frida ships glibc wheels only; pyrekordbox needs it just to extract rekordbox's key, which never runs in the pod.
+# frida ships glibc wheels only; pyrekordbox needs it just to extract rekordbox's key, which never runs here.
 RUN cd /opt/music-agent \
  && uv sync --locked --no-dev --no-editable --python 3.13 --no-install-package frida --no-install-package frida-tools \
  && music-agent --help >/dev/null
+
+COPY vm/music-agent.toml /etc/music-agent/config.toml
+COPY vm/spogo.toml /etc/spogo/config.toml
+ENV MUSIC_AGENT_CONFIG=/etc/music-agent/config.toml SPOGO_CONFIG=/etc/spogo/config.toml \
+    STATE_DB=/data/agent.sqlite CROSSROADS_PICKS=/data/crossroads-picks.jsonl
 
 WORKDIR /app
 COPY harness/package.json harness/package-lock.json ./

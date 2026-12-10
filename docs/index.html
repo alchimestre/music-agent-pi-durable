@@ -11,71 +11,66 @@ mermaid.initialize({ startOnLoad: true, theme: matchMedia("(prefers-color-scheme
 </script>
 </head>
 <body>
-<nav><a href="index.html" aria-current="page">Overview</a><a href="cdk8s.html">cdk8s chart</a><a href="pi-durable.html">pi-durable harness</a><a href="mac-worker.html">Mac worker &amp; API</a></nav>
+<nav><a href="index.html" aria-current="page">Overview</a><a href="vm.html">VM deployment</a><a href="pi-durable.html">pi-durable harness</a><a href="mac-worker.html">Mac ingest</a></nav>
 <main>
 <h1>Overview</h1>
-<p class="lead">A pausable pod downloads and processes tracks from a Spotify playlist. The Mac imports them and cleans the playlist.</p>
+<p class="lead">A durable loop on a Freebox VM takes tracks from a Spotify playlist into the Freebox lanes. A Mac job copies the lanes and adds the tracks to rekordbox and Traktor.</p>
 
 <section>
 <h2>The whole system</h2>
 <pre class="mermaid">
 flowchart LR
-  subgraph Mac["Your Mac"]
-    W["mac-worker/worker.py<br/>launchd, every 5 min"]
-    RB[("rekordbox + Traktor")]
-    SP["Spotify playlist<br/>via spogo"]
-    DIRS[("Music folders<br/>+ music-agent .state")]
+  subgraph VM["Freebox VM: Compose service music-agent"]
+    H["harness<br/>playlist loop and triage"]
+    MA["music-agent CLI<br/>soulseek-rs and spogo"]
+    DATA[("/data<br/>agent.sqlite, staging, state")]
   end
-  subgraph Orb["OrbStack Kubernetes"]
-    POD["Pod: harness + music-agent CLI + soulseek-rs"]
-    PVC[("/data: agent.sqlite")]
+  subgraph SHARE["Freebox NVMe share (CIFS)"]
+    LL["/freebox/Loseless Tracks"]
+    LY["/freebox/Losy Tracks"]
+    MU["/freebox/Musiques<br/>shared on Soulseek"]
   end
-  POD -->|same paths, hostPath| DIRS
-  POD --> PVC
-  W -->|"GET /work · POST /signal<br/>localhost:30080"| POD
-  W --> SP
-  W --> RB
-  POD <-->|port 30020| SLSK["Soulseek network"]
+  subgraph Mac["Mac"]
+    ING["mac-worker/ingest.py<br/>launchd, every 300 s"]
+    LOCAL["Mac lanes"]
+    RB[("rekordbox")]
+    TR[("Traktor")]
+  end
+  SP["Spotify playlist"]
+  SLSK["Soulseek network"]
+  GPU["gpu-server<br/>llama.cpp, Qwen"]
+  H --> MA
+  H -->|"triage"| GPU
+  MA -->|"admit, reconcile"| SP
+  MA <-->|"port 30020"| SLSK
+  MA -->|"acquire, process"| LL
+  MA --> LY
+  LL -->|"rsync"| ING
+  LY -->|"rsync"| ING
+  ING --> LOCAL
+  ING -->|"backfill"| RB
+  ING -->|"traktor-nml apply"| TR
 </pre>
+</section>
+
+<section>
+<h2>Where does what</h2>
 <table>
-<tr><th>Where</th><th>Does</th><th>Why there</th></tr>
-<tr><td>Pod</td><td>Search Soulseek, download, convert, tag, normalize</td><td>Long-running, pausable, survives restarts</td></tr>
-<tr><td>Mac</td><td>Snapshot the playlist, import into rekordbox and Traktor, remove delivered tracks</td><td>Needs browser cookies (spogo) and the "is rekordbox open?" check, which only see Mac processes</td></tr>
+<tr><th>Where</th><th>Does</th><th>Needs</th></tr>
+<tr><td>Freebox VM (<code>music-agent</code> service)</td><td>Snapshot the playlist, acquire and process tracks, remove delivered tracks from the playlist, triage the review queue</td><td>Soulseek account, spogo cookies, the Freebox share mounted</td></tr>
+<tr><td>gpu-server</td><td>Serves Qwen through llama.cpp for triage</td><td>Reachable at <code>LLAMA_URL</code></td></tr>
+<tr><td>Mac</td><td>Copy the lanes, add new files to rekordbox and Traktor</td><td>The rekordbox and Traktor collections, the Freebox share mounted</td></tr>
 </table>
+<p class="note">A track is delivered when it is in a lane. The Mac never reads or changes the playlist.</p>
 </section>
 
 <section>
 <h2>Components</h2>
 <div class="cards">
-<a href="cdk8s.html"><strong>chart/</strong>TypeScript that generates the Kubernetes YAML.</a>
-<a href="pi-durable.html"><strong>harness/</strong>The durable loop that survives restarts and pauses.</a>
-<a href="mac-worker.html"><strong>mac-worker/</strong>Answers the pod's requests on the Mac, plus the HTTP API.</a>
-<a href="#image"><strong>Dockerfile</strong>The Alpine image the pod runs.</a>
+<a href="pi-durable.html"><strong>harness/</strong>The durable playlist loop and the triage client.</a>
+<a href="vm.html"><strong>Dockerfile, vm/</strong>The image the VM runs, and its music-agent and spogo config.</a>
+<a href="mac-worker.html"><strong>mac-worker/</strong>The launchd job that copies the lanes and updates rekordbox and Traktor.</a>
 </div>
-</section>
-
-<section id="image">
-<h2>The image (Dockerfile)</h2>
-<pre class="mermaid">
-flowchart TB
-  A["node:24-alpine3.22"] --> B["apk: ffmpeg, chromaprint (fpcalc)"]
-  B --> C["soulseek-rs 21.0.0<br/>musl binary"]
-  C --> D["music-agent at a pinned commit<br/>uv sync --locked, without frida"]
-  D --> E["harness: npm ci + src/"]
-  E --> F["CMD node src/main.ts"]
-</pre>
-<p class="note">frida has no Alpine (musl) build. pyrekordbox needs it, so the pod never reads rekordbox. That's why its config sets <code>targets = []</code>.</p>
-</section>
-
-<section>
-<h2>Operate</h2>
-<table>
-<tr><th>Action</th><th>Command</th></tr>
-<tr><td>Pause</td><td><code>kubectl -n music-agent scale sts --all --replicas=0</code></td></tr>
-<tr><td>Resume</td><td><code>kubectl -n music-agent scale sts --all --replicas=1</code></td></tr>
-<tr><td>Status</td><td><code>curl -H "Authorization: Bearer $HARNESS_TOKEN" localhost:30080/status</code></td></tr>
-<tr><td>Logs</td><td><code>kubectl -n music-agent logs sts/music-agent-agent-c80ba754</code></td></tr>
-</table>
 </section>
 </main>
 </body>

@@ -1,0 +1,4 @@
+default_profile = "default"
+
+[profile.default]
+cookie_path = "/data/spogo/cookies.json"

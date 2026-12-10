@@ -4,11 +4,10 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { configure, createRegistry, defineDoc, defineExtension, Harness, type TaskId } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { MacResult, PlaylistLoop } from "./playlist-loop.ts";
+import { PlaylistLoop } from "./playlist-loop.ts";
 import { DEFAULT_LLAMA_URL, INSTRUCTIONS, llamaProvider, MAX_TURNS, MODEL, THINKING, Triage } from "./triage.ts";
 
 const MINUTE_MS = 60_000;
-const MAX_BODY_BYTES = 16_384;
 const DEFAULT_POLL_MINUTES = 60;
 const DEFAULT_RETRY_MINUTES = 15;
 const DEFAULT_HTTP_PORT = 8080;
@@ -71,30 +70,12 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
 	if (!authorized(request)) return send(response, 401, { error: "unauthorized" });
 	const task = await harness.getTask(loopId, context);
 	if (request.method === "GET" && request.url === "/status") return send(response, 200, task?.state ?? null);
-	if (request.method === "GET" && request.url === "/work") {
-		const checkpoint = task?.state.status === "sleeping" ? (task.state.checkpoint as { phase: string }) : undefined;
-		return checkpoint?.phase === "answered" ? send(response, 200, checkpoint) : send(response, 204);
-	}
-	if (request.method === "POST" && request.url === "/signal") {
-		const { seq, value } = JSON.parse(await body(request)) as { seq: number; value: unknown };
-		const result = await harness.signal(loopId, MacResult, `mac-${seq}`, value as never, context);
-		return send(response, result === "invalid" || result === "not_found" ? 400 : 200, { result });
-	}
 	send(response, 404, { error: "not found" });
 }
 
 function authorized(request: IncomingMessage): boolean {
 	const given = Buffer.from(request.headers.authorization?.replace(/^Bearer /, "") ?? "");
 	return given.length === token.length && timingSafeEqual(given, token);
-}
-
-async function body(request: IncomingMessage): Promise<string> {
-	let text = "";
-	for await (const chunk of request) {
-		text += chunk;
-		if (text.length > MAX_BODY_BYTES) throw new Error("body too large");
-	}
-	return text;
 }
 
 function send(response: ServerResponse, status: number, value?: unknown): void {

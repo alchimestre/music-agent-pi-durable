@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>music-agent-pi-durable · Mac worker &amp; API</title>
+<title>music-agent-pi-durable · Mac ingest</title>
 <link rel="stylesheet" href="style.css">
 <script type="module">
 import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.esm.min.mjs";
@@ -11,65 +11,55 @@ mermaid.initialize({ startOnLoad: true, theme: matchMedia("(prefers-color-scheme
 </script>
 </head>
 <body>
-<nav><a href="index.html">Overview</a><a href="cdk8s.html">cdk8s chart</a><a href="pi-durable.html">pi-durable harness</a><a href="mac-worker.html" aria-current="page">Mac worker &amp; API</a></nav>
+<nav><a href="index.html">Overview</a><a href="vm.html">VM deployment</a><a href="pi-durable.html">pi-durable harness</a><a href="mac-worker.html" aria-current="page">Mac ingest</a></nav>
 <main>
-<h1>Mac worker &amp; API</h1>
-<p class="lead">The pod asks, the Mac answers. <code>worker.py</code> answers one pending request, then exits; a launchd job from <code>mac-worker/install.sh</code> runs it every 5 minutes.</p>
+<h1>Mac ingest</h1>
+<p class="lead">A launchd job copies the Freebox lanes to the Mac, then adds the new files to rekordbox and Traktor. It runs every 300 seconds by default.</p>
 
 <section>
-<h2>What one worker run does</h2>
+<h2>One run</h2>
 <pre class="mermaid">
 flowchart TD
-  S["worker.py starts"] --> G["GET /work"]
-  G -->|connection refused| P["pod paused:<br/>print, exit 0"]
-  G -->|204| N["nothing pending: exit 0"]
-  G -->|snapshot| A["spotify_source.admit<br/>reads playlist via spogo"]
-  G -->|deliver| I["music-agent import --job ID"]
-  I -->|ok| R["spotify reconcile --job ID --apply"]
-  I -->|failed| F["answer ok:false + detail"]
-  R --> F2["answer ok"]
-  R -->|failed| F
-  A --> SIG["POST /signal"]
-  F --> SIG
-  F2 --> SIG
+  START["ingest.py starts"] --> CHECK{"Both lanes exist<br/>on the share?"}
+  CHECK -->|"no"| SKIP["print, exit 0<br/>nothing copied"]
+  CHECK -->|"yes"| COPY["rsync each lane<br/>share to Mac"]
+  COPY -->|"rsync fails"| FAIL["exit 1"]
+  COPY -->|"ok"| RB["music-agent backfill --apply<br/>rekordbox"]
+  RB --> TR["traktor-nml apply<br/>Traktor"]
+  TR --> DONE["exit 0"]
 </pre>
-<table>
-<tr><th>Request</th><th>Runs</th><th>Answer</th></tr>
-<tr><td><code>snapshot</code></td><td><code>spotify_source.admit</code> (reuses an identical unfinished job)</td><td><code>{ok, jobId, finished, searched}</code></td></tr>
-<tr><td><code>deliver</code></td><td><code>import --job</code>, then <code>spotify reconcile --job --apply</code></td><td><code>{ok}</code> or <code>{ok: false, detail}</code></td></tr>
-</table>
-<p class="note">Why on the Mac: spogo reads Spotify cookies from your browser, and music-agent refuses to import while rekordbox runs. A pod can't see either of those.</p>
+<p class="note">rekordbox and Traktor results are logged, not checked. Only an rsync failure changes the exit code. A collection whose app is open refuses the write, and the next run retries.</p>
 </section>
 
 <section>
-<h2>HTTP API (harness/src/main.ts)</h2>
+<h2>Steps</h2>
 <table>
-<tr><th>Route</th><th>Returns</th><th>Used by</th></tr>
-<tr><td><code>GET /status</code></td><td>The loop's state and checkpoint</td><td>You, for debugging</td></tr>
-<tr><td><code>GET /work</code></td><td>The pending request <code>{seq, request}</code>, or <code>204</code></td><td>Worker</td></tr>
-<tr><td><code>POST /signal</code> <code>{seq, value}</code></td><td><code>delivered</code>, <code>duplicate</code>, <code>invalid</code></td><td>Worker</td></tr>
+<tr><th>Step</th><th>Command</th><th>Notes</th></tr>
+<tr><td>Copy lanes</td><td><code>rsync -rt --exclude '.*' SHARE/LANE/ MAC_LANE/</code></td><td>No <code>--delete</code>. Files removed or replaced on the share stay on the Mac. Unicode forms may differ between the share and the Mac, so nothing is deleted to match them.</td></tr>
+<tr><td>rekordbox</td><td><code>music-agent backfill --apply</code></td><td>Adds files missing from the collection. Adds <code>--config</code> when <code>MUSIC_AGENT_CONFIG</code> is set.</td></tr>
+<tr><td>Traktor</td><td><code>traktor-nml apply</code></td><td>Writes the Traktor collection.</td></tr>
 </table>
-<p class="note">Every route needs <code>Authorization: Bearer $HARNESS_TOKEN</code>. pi-durable doesn't check who sends a signal, so the API does.</p>
 </section>
 
 <section>
-<h2>Run it</h2>
+<h2>Install</h2>
 <table>
-<tr><th>When</th><th>Command (from the music-agent checkout)</th></tr>
-<tr><td>Once</td><td><code>HARNESS_TOKEN=… uv run python ../music-agent-pi-durable/mac-worker/worker.py</code></td></tr>
-<tr><td>Scheduled</td><td><code>mac-worker/install.sh [MUSIC_AGENT_DIR] [SECONDS]</code>: installs launchd job <code>music-agent-pi-durable.worker</code> (default every 300 s). Each run reads the token from the cluster secret, so no token is stored on disk.</td></tr>
-<tr><td>Log</td><td><code>~/Library/Logs/music-agent-pi-durable.worker.log</code></td></tr>
+<tr><th>Action</th><th>Command</th></tr>
+<tr><td>Install, run every 300 seconds</td><td><code>mac-worker/install.sh LANES_SHARE [MUSIC_AGENT_DIR] [INTERVAL_SECONDS]</code></td></tr>
 <tr><td>Run now</td><td><code>launchctl kickstart -k gui/$(id -u)/music-agent-pi-durable.worker</code></td></tr>
+<tr><td>Log</td><td><code>~/Library/Logs/music-agent-pi-durable.worker.log</code></td></tr>
 <tr><td>Remove</td><td><code>mac-worker/install.sh --uninstall</code></td></tr>
 </table>
+<p class="note"><code>LANES_SHARE</code> is the mounted Freebox share that holds the lanes. <code>MUSIC_AGENT_DIR</code> defaults to a <code>music-agent</code> checkout beside this repository. The launchd job sets only <code>LANES_SHARE</code> and <code>PATH</code>. <code>ingest.py</code> reads <code>MUSIC_AGENT_CONFIG</code> only when it is set.</p>
 </section>
 
 <section>
 <h2>Limits</h2>
 <table>
 <tr><th>Never</th><th>Why</th></tr>
-<tr><td>Run Soulseek or a music-agent pass on the Mac while the pod runs</td><td>One account allows one client, and both would write the same job folder</td></tr>
-<tr><td>Set <code>replicas</code> above 1</td><td>The SQLite storage allows one writer, with no lock across processes</td></tr>
+<tr><td>Add <code>--delete</code> to the lane copy</td><td>It would remove local files that are not on the share</td></tr>
+<tr><td>Read exit 0 as proof that rekordbox or Traktor updated</td><td>Their results are logged, not checked</td></tr>
+<tr><td>Assume a run copied anything when the share is unmounted</td><td>A missing share exits 0 with nothing copied</td></tr>
 </table>
 </section>
 </main>

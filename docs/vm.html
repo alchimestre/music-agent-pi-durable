@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>music-agent-pi-durable · VM deployment</title>
+<link rel="stylesheet" href="style.css">
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.esm.min.mjs";
+mermaid.initialize({ startOnLoad: true, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default" });
+</script>
+</head>
+<body>
+<nav><a href="index.html">Overview</a><a href="vm.html" aria-current="page">VM deployment</a><a href="pi-durable.html">pi-durable harness</a><a href="mac-worker.html">Mac ingest</a></nav>
+<main>
+<h1>VM deployment</h1>
+<p class="lead">The image runs as the <code>music-agent</code> service of a Docker Compose stack on a Freebox VM. The homelab repository's Ansible deploys the stack; this repository builds the image and holds its config.</p>
+
+<section>
+<h2>The service</h2>
+<pre class="mermaid">
+flowchart LR
+  IMG["Image<br/>from the Dockerfile"] --> SVC["Compose service<br/>music-agent"]
+  CFG["vm/music-agent.toml<br/>vm/spogo.toml"] -->|"COPY into image"| IMG
+  VOL[("local volume<br/>/data")] --> SVC
+  SHR["Freebox share<br/>lanes"] --> SVC
+  SVC -->|"GET /status"| API["port HTTP_PORT"]
+</pre>
+<table>
+<tr><th>Item</th><th>Value</th></tr>
+<tr><td>Image</td><td>Built from this repository's Dockerfile on the GitHub <code>main</code> branch</td></tr>
+<tr><td>Command</td><td><code>node src/main.ts</code>, working directory <code>/app</code></td></tr>
+<tr><td>Replicas</td><td>0 or 1</td></tr>
+<tr><td>Status API</td><td><code>HTTP_PORT</code>, default 8080; only <code>GET /status</code></td></tr>
+<tr><td>Soulseek</td><td>Port 30020</td></tr>
+</table>
+</section>
+
+<section>
+<h2>Volumes</h2>
+<table>
+<tr><th>Source</th><th>Path in container</th><th>Holds</th></tr>
+<tr><td>Local volume</td><td><code>/data</code></td><td><code>agent.sqlite</code>, <code>crossroads-picks.jsonl</code>, <code>staging/</code>, <code>state/jobs/</code>, <code>state/peers.json</code>, <code>slsk/</code></td></tr>
+<tr><td>Freebox NVMe share (CIFS)</td><td><code>/freebox/Loseless Tracks</code></td><td>Lossless lane</td></tr>
+<tr><td>Freebox NVMe share (CIFS)</td><td><code>/freebox/Losy Tracks</code></td><td>Lossy lane</td></tr>
+<tr><td>Freebox NVMe share (CIFS)</td><td><code>/freebox/Musiques</code></td><td>Shared on Soulseek, not a lane</td></tr>
+</table>
+<p class="note">Staging and state stay outside every shared folder. music-agent refuses to share them.</p>
+</section>
+
+<section>
+<h2>Config</h2>
+<table>
+<tr><th>Setting</th><th>Value</th><th>Effect</th></tr>
+<tr><td><code>vm/music-agent.toml</code> → <code>/etc/music-agent/config.toml</code></td><td>Set by <code>MUSIC_AGENT_CONFIG</code></td><td>music-agent settings for the image</td></tr>
+<tr><td><code>[paths]</code></td><td><code>/data/staging</code>, <code>/data/state/jobs</code>, <code>/data/state/peers.json</code></td><td>Work and job state on the local volume</td></tr>
+<tr><td><code>[paths]</code> lanes</td><td>Both <code>/freebox</code> lanes</td><td>Where delivered tracks land</td></tr>
+<tr><td><code>[loudness]</code></td><td>Target -14 LUFS, true peak -1 dB, tolerance 0.5 LU</td><td>Normalization target</td></tr>
+<tr><td><code>[soulseek]</code></td><td><code>soulseek-rs daemon</code>, state in <code>/data/slsk</code>, 20 downloads, 20 workers, search interval 6.47</td><td>Soulseek daemon</td></tr>
+<tr><td><code>[genres]</code></td><td><code>/opt/music-tagger/taxonomy.json</code></td><td>Genre taxonomy, from the pinned music-tagger ref</td></tr>
+<tr><td><code>[export]</code></td><td><code>targets = []</code></td><td>No collection on the VM</td></tr>
+<tr><td><code>[credentials]</code></td><td>Names of environment variables: MusicBrainz contact, AcoustID key, Soulseek user and password, Discogs token</td><td>Read from the environment</td></tr>
+<tr><td><code>vm/spogo.toml</code> → <code>/etc/spogo/config.toml</code></td><td>Set by <code>SPOGO_CONFIG</code></td><td>spogo profile with the Spotify cookie file</td></tr>
+</table>
+</section>
+
+<section>
+<h2>Environment</h2>
+<table>
+<tr><th>Variable</th><th>Default</th><th>Use</th></tr>
+<tr><td><code>HARNESS_TOKEN</code></td><td>Required</td><td>Bearer token for <code>GET /status</code></td></tr>
+<tr><td><code>PLAYLIST</code></td><td>Required</td><td>Spotify playlist the loop follows</td></tr>
+<tr><td><code>POLL_MINUTES</code></td><td>60</td><td>Wait before the next snapshot when nothing is pending</td></tr>
+<tr><td><code>RETRY_MINUTES</code></td><td>15</td><td>Wait after a failed snapshot or a failed pass</td></tr>
+<tr><td><code>LLAMA_URL</code></td><td><code>https://gpu-server:8080/v1</code></td><td>llama.cpp endpoint for triage</td></tr>
+<tr><td><code>LLAMA_API_KEY</code></td><td>None</td><td>Key sent to the llama.cpp endpoint</td></tr>
+<tr><td><code>HTTP_PORT</code></td><td>8080</td><td>Status API port</td></tr>
+<tr><td><code>STATE_DB</code></td><td><code>./agent.sqlite</code>; image: <code>/data/agent.sqlite</code></td><td>pi-durable SQLite file</td></tr>
+<tr><td><code>CROSSROADS_PICKS</code></td><td><code>crossroads-picks.jsonl</code>; image: <code>/data/crossroads-picks.jsonl</code></td><td>Triage decisions, one JSON line per settled track</td></tr>
+<tr><td><code>MUSIC_AGENT</code></td><td><code>music-agent</code></td><td>Command the harness runs</td></tr>
+<tr><td><code>MUSIC_AGENT_CONFIG</code></td><td>Unset; image: <code>/etc/music-agent/config.toml</code></td><td>Passed to music-agent as <code>--config</code></td></tr>
+<tr><td><code>SPOGO_CONFIG</code></td><td>Image: <code>/etc/spogo/config.toml</code></td><td>spogo config path</td></tr>
+</table>
+<p class="note">Changing <code>PLAYLIST</code>, <code>POLL_MINUTES</code> or <code>RETRY_MINUTES</code> replaces the loop on the next start.</p>
+</section>
+
+<section>
+<h2>The image (Dockerfile)</h2>
+<table>
+<tr><th>Layer</th><th>Source</th></tr>
+<tr><td>Base</td><td><code>node:24-alpine3.22</code></td></tr>
+<tr><td>Packages</td><td>ca-certificates, curl, ffmpeg, chromaprint, lsof</td></tr>
+<tr><td>soulseek-rs</td><td>Release <code>SOULSEEK_RS_VERSION</code> (21.0.0), musl binary for arm64 or x86_64</td></tr>
+<tr><td>spogo</td><td>Release <code>SPOGO_VERSION</code> (0.13.3), linux binary</td></tr>
+<tr><td>Genre taxonomy</td><td>music-tagger at <code>MUSIC_TAGGER_REF</code></td></tr>
+<tr><td>music-agent</td><td>Commit <code>MUSIC_AGENT_REF</code>, <code>uv sync --locked</code> on Python 3.13, without frida</td></tr>
+<tr><td>Harness</td><td><code>npm ci --omit=dev</code>, then <code>src/</code> into <code>/app</code></td></tr>
+</table>
+<p class="note">frida has no musl build, so the image excludes it.</p>
+<p>Build: <code>docker build -t music-agent-harness:dev .</code></p>
+</section>
+
+<section>
+<h2>Operate</h2>
+<p class="note">Run these where the stack's Compose file lives.</p>
+<table>
+<tr><th>Action</th><th>Command</th></tr>
+<tr><td>Status</td><td><code>curl -H "Authorization: Bearer $HARNESS_TOKEN" http://HOST:HTTP_PORT/status</code></td></tr>
+<tr><td>Logs</td><td><code>docker compose logs -f music-agent</code></td></tr>
+<tr><td>Pause</td><td><code>docker compose stop music-agent</code></td></tr>
+<tr><td>Resume</td><td><code>docker compose start music-agent</code></td></tr>
+</table>
+</section>
+
+<section>
+<h2>Limits</h2>
+<table>
+<tr><th>Never</th><th>Why</th></tr>
+<tr><td>Run more than one replica</td><td>SQLite allows one writer, with no lock across processes</td></tr>
+<tr><td>Put staging or state inside a shared folder</td><td>music-agent refuses to share them</td></tr>
+<tr><td>Run a second Soulseek client with the same account</td><td>One account allows one client</td></tr>
+</table>
+<p class="note">pi-durable is experimental. Its versions are pinned in <code>harness/package.json</code>.</p>
+</section>
+</main>
+</body>
+</html>

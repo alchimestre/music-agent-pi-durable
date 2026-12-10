@@ -11,7 +11,7 @@ mermaid.initialize({ startOnLoad: true, theme: matchMedia("(prefers-color-scheme
 </script>
 </head>
 <body>
-<nav><a href="index.html">Overview</a><a href="cdk8s.html">cdk8s chart</a><a href="pi-durable.html" aria-current="page">pi-durable harness</a><a href="mac-worker.html">Mac worker &amp; API</a></nav>
+<nav><a href="index.html">Overview</a><a href="vm.html">VM deployment</a><a href="pi-durable.html" aria-current="page">pi-durable harness</a><a href="mac-worker.html">Mac ingest</a></nav>
 <main>
 <h1>pi-durable harness</h1>
 <p class="lead">A normal program loses its place when it dies. pi-durable saves every step before moving on, so a new process continues from where the last one stopped.</p>
@@ -28,81 +28,107 @@ flowchart LR
 <table>
 <tr><th>Term</th><th>Meaning</th><th>Here</th></tr>
 <tr><td><strong>Harness</strong></td><td>Storage plus the engine that runs tasks</td><td><code>Harness.open(…)</code> in <code>main.ts</code></td></tr>
-<tr><td><strong>Storage</strong></td><td>Where everything is saved</td><td><code>/data/agent.sqlite</code></td></tr>
+<tr><td><strong>Storage</strong></td><td>Where everything is saved</td><td><code>STATE_DB</code>, <code>/data/agent.sqlite</code> in the image</td></tr>
 <tr><td><strong>Task</strong></td><td>A state machine of phases. Each phase ends by committing the next checkpoint</td><td><code>PlaylistLoop</code></td></tr>
 <tr><td><strong>Checkpoint</strong></td><td>The saved "where am I"</td><td><code>{ phase, seq, jobId… }</code></td></tr>
-<tr><td><strong>Sleep</strong></td><td>The task parks with no process held, until a time or a signal arrives</td><td>Waiting for the Mac or for <code>POLL_MINUTES</code></td></tr>
-<tr><td><strong>Signal</strong></td><td>A typed value from outside that wakes a sleeping task</td><td><code>MacResult</code> from the worker</td></tr>
-<tr><td><strong>Document</strong></td><td>Your own small saved state</td><td><code>LoopDoc</code>: the loop's task id, so a restart finds the same loop</td></tr>
-<tr><td><strong><code>resume()</code></strong></td><td>After opening, continue every unfinished task</td><td>Called on pod start</td></tr>
+<tr><td><strong>Sleep</strong></td><td>The task parks with no process held, until a time or a signal arrives</td><td>Between snapshots, between retries, and while triage answers</td></tr>
+<tr><td><strong>Signal</strong></td><td>A typed value from outside that wakes a sleeping task</td><td><code>SubmissionSettled</code> when a triage message settles</td></tr>
+<tr><td><strong>Conversation</strong></td><td>A chat the task posts to and waits on</td><td>The triage model</td></tr>
+<tr><td><strong>Document</strong></td><td>Your own small saved state</td><td><code>LoopDoc</code>, <code>GivenUp</code>, <code>Decision</code></td></tr>
+<tr><td><strong><code>resume()</code></strong></td><td>After opening, continue every unfinished task</td><td>Called on start in <code>main.ts</code></td></tr>
 </table>
-<p class="note">A phase reruns from the top after a crash, so each phase must be safe to repeat. <code>acquire --job ID</code> and <code>process --job ID</code> resume their own work, so a repeat is harmless.</p>
-<p class="note">pi-durable also offers conversations and LLM calls. This spike doesn't use them: the loop is deterministic.</p>
+<p class="note">A phase reruns from the top after a crash, so each phase must be safe to repeat. <code>acquire --job ID</code> and <code>process --job ID</code> resume their own job, so a repeat continues the same run.</p>
 </section>
 
 <section>
 <h2>The loop task (harness/src/playlist-loop.ts)</h2>
 <pre class="mermaid">
 stateDiagram-v2
-  [*] --> ask: start, request = snapshot
-  ask --> answered: sleep until signal mac-seq
-  answered --> ask: Mac failed, wait RETRY_MINUTES
-  answered --> ask: delivered or nothing new, wait POLL_MINUTES
-  answered --> acquire: snapshot ok, got jobId
-  acquire --> acquire: failed, wait RETRY_MINUTES, then --retry
-  acquire --> ask: done, request = deliver jobId
+  [*] --> snapshot
+  snapshot --> snapshot: admit failed, sleep RETRY_MINUTES
+  snapshot --> snapshot: finished or given up under 24 h and unchanged, sleep POLL_MINUTES
+  snapshot --> acquire: job admitted
+  acquire --> triage: acquire or process failed
+  acquire --> deliver: both succeeded
+  deliver --> triage: no settle pending
+  deliver --> after: after settle
+  triage --> after: pass failed or queue empty
+  triage --> decided: queue not empty
+  decided --> settle: a track accepted
+  decided --> after: nothing accepted
+  settle --> deliver: process --job done
+  after --> acquire: wait, sleep RETRY_MINUTES, acquire --retry
+  after --> snapshot: give_up, remember job, sleep POLL_MINUTES
 </pre>
 <table>
-<tr><th>Phase</th><th>Does</th><th>Next checkpoint</th></tr>
-<tr><td><code>ask</code></td><td>Sleeps on signal key <code>mac-&lt;seq&gt;</code></td><td><code>{phase: "answered", seq, request}</code></td></tr>
-<tr><td><code>answered</code></td><td>Reads the Mac's answer and decides what comes next</td><td>the next <code>ask</code>, or <code>acquire</code></td></tr>
-<tr><td><code>acquire</code></td><td>Runs <code>music-agent acquire --job ID</code>, then <code>process --job ID</code></td><td><code>ask</code> with request <code>deliver</code></td></tr>
+<tr><th>Phase</th><th>Does</th><th>Next</th></tr>
+<tr><td><code>snapshot</code></td><td><code>music-agent spotify admit SOURCE</code> returns the job id, <code>finished</code> and <code>searched</code></td><td><code>acquire</code>, or sleep</td></tr>
+<tr><td><code>acquire</code></td><td><code>acquire --job ID</code> (with <code>--retry</code> after a wait), then <code>process --job ID</code></td><td><code>deliver</code>, or <code>triage</code> with <code>failed</code></td></tr>
+<tr><td><code>deliver</code></td><td><code>spotify reconcile --job ID --apply</code> removes tracks placed in the lanes from the playlist. A refusal leaves them listed</td><td><code>triage</code>, or the action from <code>after</code></td></tr>
+<tr><td><code>triage</code></td><td>A failed pass or an empty review queue goes to the action step. Otherwise posts the pass report to the triage conversation</td><td><code>decided</code>, or the action step</td></tr>
+<tr><td><code>decided</code></td><td>Reads whether the triage model accepted a track</td><td><code>settle</code>, or the action step</td></tr>
+<tr><td><code>settle</code></td><td><code>process --job ID</code> for accepted tracks, which sit in staging until processed</td><td><code>deliver</code></td></tr>
 </table>
-<p class="note"><code>seq</code> goes up on every round trip. A signal key is single-use, so an old answer can never wake a new question.</p>
+<p class="note">Action step, not a phase: <code>wait</code> sleeps <code>RETRY_MINUTES</code> and acquires again with <code>--retry</code>. <code>give_up</code> records the job in <code>GivenUp</code> and sleeps <code>POLL_MINUTES</code>. A failed pass waits at most 6 times per snapshot. A job id given up on is not searched again for 24 hours while its tracklist is unchanged.</p>
 </section>
 
 <section>
-<h2>One full cycle</h2>
+<h2>Triage (harness/src/triage.ts)</h2>
+<table>
+<tr><th>Part</th><th>Value</th></tr>
+<tr><td>Model</td><td><code>unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL</code> through llama.cpp at <code>LLAMA_URL</code></td></tr>
+<tr><td>Context and output</td><td>131072 and 16384 tokens</td></tr>
+<tr><td>Thinking, turn limit</td><td>Medium, 30 turns</td></tr>
+<tr><td>Tool <code>review</code></td><td>No arguments lists the queue. <code>accept</code> takes <code>IDX</code> or <code>IDX:N</code> for candidate N. <code>skip</code> and <code>not_found</code> take track numbers</td></tr>
+<tr><td>Tool <code>status</code></td><td>Per-track state and failure reasons</td></tr>
+<tr><td>Record</td><td>Each settled track appends one JSON line to <code>CROSSROADS_PICKS</code></td></tr>
+</table>
+<p class="note">The job comes from the loop, never from the model. The model is told to accept only a candidate whose artist, title, version and duration match the requested track.</p>
+</section>
+
+<section>
+<h2>One pass</h2>
 <pre class="mermaid">
 sequenceDiagram
-  participant L as Loop task (pod)
-  participant W as worker.py (Mac)
+  participant L as Loop task
   participant M as music-agent
-  L->>L: sleep on mac-0 (snapshot)
-  W->>L: GET /work
-  L-->>W: seq 0, snapshot playlist
-  W->>M: spotify_source.admit (spogo)
-  W->>L: POST /signal mac-0 {ok, jobId}
-  L->>M: acquire --job ID, process --job ID (in pod)
-  L->>L: sleep on mac-1 (deliver ID)
-  W->>L: GET /work
-  W->>M: import --job ID, spotify reconcile --apply
-  W->>L: POST /signal mac-1 {ok}
-  L->>L: sleep POLL_MINUTES, then ask again
+  participant T as Triage model
+  L->>M: spotify admit SOURCE
+  M-->>L: job_id, finished, searched
+  L->>M: acquire --job ID, process --job ID
+  L->>M: spotify reconcile --job ID --apply
+  L->>M: status --job ID --json
+  opt review queue not empty
+    L->>T: pass report
+    T->>M: review accept, skip or not_found
+    L->>M: process --job ID, if accepted
+    L->>M: spotify reconcile --job ID --apply
+  end
+  L->>L: remember job, sleep POLL_MINUTES
 </pre>
-<p class="note">The playlist is cleaned after import. <code>reconcile</code> removes only tracks that both rekordbox and Traktor confirmed.</p>
 </section>
 
 <section>
 <h2>Pause and resume</h2>
 <pre class="mermaid">
 sequenceDiagram
-  participant K as kubectl
-  participant P as Pod (harness)
+  participant K as Docker
+  participant P as Service (harness)
   participant C as music-agent child
-  K->>P: scale to 0, SIGTERM
+  K->>P: SIGTERM (compose stop)
   P->>P: harness.close()
   P->>C: SIGINT (clean Python stop)
-  P-->>K: exit 0 within 60 s grace
-  K->>P: scale to 1
+  P-->>K: exit 0
+  K->>P: start
   P->>P: open SQLite, resume()
-  P->>C: rerun same phase: acquire --job ID
+  P->>C: rerun the same phase, e.g. acquire --job ID
 </pre>
 <table>
 <tr><th>Kept across a pause</th><th>How</th></tr>
 <tr><td>Loop position</td><td>Checkpoint in SQLite</td></tr>
 <tr><td>Which job</td><td><code>jobId</code> in the checkpoint</td></tr>
-<tr><td>Finished downloads</td><td>music-agent's own job files in <code>.state</code></td></tr>
+<tr><td>Finished downloads</td><td>music-agent's own job files in <code>/data/state/jobs</code></td></tr>
+<tr><td>Given-up jobs</td><td><code>GivenUp</code> document</td></tr>
 <tr><td>Timers</td><td>Stored deadlines. One that passed while paused fires on resume.</td></tr>
 </table>
 </section>
@@ -111,8 +137,9 @@ sequenceDiagram
 <h2>Files</h2>
 <table>
 <tr><th>File</th><th>Role</th></tr>
-<tr><td><code>harness/src/main.ts</code></td><td>Opens storage, creates or finds the loop, serves the HTTP API, closes cleanly on SIGTERM</td></tr>
-<tr><td><code>harness/src/playlist-loop.ts</code></td><td>The <code>PlaylistLoop</code> task and the <code>MacResult</code> signal</td></tr>
+<tr><td><code>harness/src/main.ts</code></td><td>Opens storage, creates or finds the loop, serves <code>GET /status</code>, closes cleanly on SIGTERM</td></tr>
+<tr><td><code>harness/src/playlist-loop.ts</code></td><td>The <code>PlaylistLoop</code> task and its phases</td></tr>
+<tr><td><code>harness/src/triage.ts</code></td><td>The <code>review</code> and <code>status</code> tools and the local model</td></tr>
 <tr><td><code>harness/src/music-agent.ts</code></td><td>Runs the CLI as a child process and sends SIGINT when the task is aborted</td></tr>
 </table>
 </section>

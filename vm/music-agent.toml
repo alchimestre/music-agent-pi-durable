@@ -1,0 +1,37 @@
+[paths]
+staging = "/data/staging"
+lossless = "/freebox/Loseless Tracks"
+lossy = "/freebox/Losy Tracks"
+state = "/data/state/jobs"
+peers = "/data/state/peers.json"
+# Staging and state must stay outside every shared folder: music-agent refuses to share them.
+shared = ["/freebox/Loseless Tracks", "/freebox/Losy Tracks", "/freebox/Musiques"]
+
+[loudness]
+target_lufs = -14.0
+true_peak_db = -1.0
+tolerance_lu = 0.5
+
+[soulseek]
+command = ["soulseek-rs", "daemon"]
+state_dir = "/data/slsk"
+max_downloads = 20
+workers = 20
+search_interval = 6.47
+
+[genres]
+taxonomy = "/opt/music-tagger/taxonomy.json"
+
+# No collection on the VM: a track counts as delivered once it is in a lane, and the Mac imports from the lanes.
+[export]
+targets = []
+
+[tools]
+normalize = "/opt/music-agent/vendor/loudness_normalizer/loudness_normalizer.py"
+
+[credentials]
+musicbrainz_contact = "MUSICBRAINZ_CONTACT"
+acoustid_key = "ACOUSTID_API_KEY"
+discogs_token = "DISCOGS_TOKEN"
+soulseek_user = "SLSK_USERNAME"
+soulseek_password = "SLSK_PASSWORD"
