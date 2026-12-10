@@ -4,6 +4,8 @@ FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
 FROM node:24-alpine3.22
 ARG SOULSEEK_RS_VERSION=21.0.0
 ARG MUSIC_AGENT_REF=30156cdaf822fa1ab659169d262d6ae69603095c
+# Must match the vendor/loudness_normalizer submodule commit at MUSIC_AGENT_REF.
+ARG LOUDNESS_NORMALIZER_REF=16e2bc517751dae13c167598ed82dea72eb4b204
 ARG SPOGO_VERSION=0.13.3
 ARG MUSIC_TAGGER_REF=119e843bd4c8d1260a6dcefef563c841012a31b0
 
@@ -23,9 +25,13 @@ ADD "https://raw.githubusercontent.com/alchimestre/music-tagger/${MUSIC_TAGGER_R
 COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PROJECT_ENVIRONMENT=/opt/music-agent/.venv PATH=/opt/music-agent/.venv/bin:$PATH
 # A tarball, not ADD of a git URL: the classic builder (Compose on the VM) cannot ADD from git.
-RUN mkdir /opt/music-agent \
+# GitHub archives leave submodules empty: the normalizer comes separately, at music-agent's pinned submodule commit.
+RUN mkdir -p /opt/music-agent/vendor/loudness_normalizer \
  && curl -fsSL "https://github.com/alchimestre/music-agent/archive/${MUSIC_AGENT_REF}.tar.gz" \
-  | tar -xz --strip-components=1 -C /opt/music-agent
+  | tar -xz --strip-components=1 -C /opt/music-agent \
+ && curl -fsSL "https://github.com/alchimestre/loudness_normalizer/archive/${LOUDNESS_NORMALIZER_REF}.tar.gz" \
+  | tar -xz --strip-components=1 -C /opt/music-agent/vendor/loudness_normalizer \
+ && test -f /opt/music-agent/vendor/loudness_normalizer/loudness_normalizer.py
 # frida ships glibc wheels only; pyrekordbox needs it just to extract rekordbox's key, which never runs here.
 RUN cd /opt/music-agent \
  && uv sync --locked --no-dev --no-editable --python 3.13 --no-install-package frida --no-install-package frida-tools \
