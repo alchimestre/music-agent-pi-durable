@@ -14,7 +14,7 @@ mermaid.initialize({ startOnLoad: true, theme: matchMedia("(prefers-color-scheme
 <nav><a href="index.html">Overview</a><a href="vm.html">VM deployment</a><a href="pi-durable.html">pi-durable harness</a><a href="mac-worker.html" aria-current="page">Mac ingest</a></nav>
 <main>
 <h1>Mac ingest</h1>
-<p class="lead">A launchd job copies the Freebox lanes to the Mac, adds the new files to rekordbox and Traktor, then removes from the Spotify playlist the tracks rekordbox holds in the lossless lane. It runs every 300 seconds by default.</p>
+<p class="lead">A launchd job copies the Freebox lanes to the Mac, adds the new files to rekordbox and Traktor, then removes from the Spotify playlist the tracks rekordbox holds in a lane. It runs every 300 seconds by default.</p>
 
 <section>
 <h2>One run</h2>
@@ -27,11 +27,11 @@ flowchart TD
   COPY -->|"ok"| RB["music-agent backfill --apply<br/>rekordbox"]
   RB --> TR["traktor-nml apply<br/>Traktor"]
   TR -->|"either failed"| DONE["exit 0"]
-  TR -->|"both ok"| SP["read PLAYLIST through spogo<br/>remove tracks held in the lossless lane"]
+  TR -->|"both ok"| SP["read PLAYLIST through spogo<br/>remove tracks held in a lane"]
   SP -->|"spogo fails"| FAIL
   SP --> DONE
 </pre>
-<p class="note">The playlist changes only after both collections took every lane file. A collection whose app is open refuses the write, and the next run retries. A track held only as a lossy copy stays listed.</p>
+<p class="note">The playlist changes only after both collections took every lane file. A collection whose app is open refuses the write, and the next run retries. A lossy copy counts as held, so a track waiting for a lossless upgrade leaves the playlist too.</p>
 </section>
 
 <section>
@@ -41,7 +41,7 @@ flowchart TD
 <tr><td>Copy lanes</td><td><code>rsync -rt --exclude '.*' SHARE/LANE/ MAC_LANE/</code></td><td>No <code>--delete</code>. Files removed or replaced on the share stay on the Mac. Unicode forms may differ between the share and the Mac, so nothing is deleted to match them.</td></tr>
 <tr><td>rekordbox</td><td><code>music-agent backfill --apply</code></td><td>Adds files missing from the collection. Adds <code>--config</code> when <code>MUSIC_AGENT_CONFIG</code> is set.</td></tr>
 <tr><td>Traktor</td><td><code>traktor-nml apply</code></td><td>Writes the Traktor collection.</td></tr>
-<tr><td>Playlist</td><td>spogo <code>playlist remove</code></td><td>Removes a track when rekordbox holds a row with the same title, credit and Spotify length (within music-agent's window) whose file is in the Mac's lossless lane.</td></tr>
+<tr><td>Playlist</td><td>spogo <code>playlist remove</code></td><td>Removes a track when rekordbox holds a row with the same title, credit and Spotify length (within music-agent's window) whose file is in the Mac's lossless or lossy lane.</td></tr>
 </table>
 </section>
 

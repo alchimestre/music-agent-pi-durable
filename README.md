@@ -6,7 +6,7 @@ A durable loop that watches a Spotify playlist and runs music-agent's acquire an
 |---|---|---|
 | `harness/` | VM, `music-agent` service of the freebox-vm stack | durable loop: `spotify admit` → `acquire` / `process --job` → review triage → sleep `POLL_MINUTES` |
 | `vm/` | baked into the image | music-agent config (lanes on `/freebox`, state on `/data`, shares `Musiques` too) and spogo config |
-| `mac-worker/ingest.py` | Mac, inside music-agent's environment | copies the share's lanes into the Mac's lanes, runs `music-agent backfill --apply` and `traktor-nml apply`, then removes from `PLAYLIST` each track rekordbox holds in the lossless lane |
+| `mac-worker/ingest.py` | Mac, inside music-agent's environment | copies the share's lanes into the Mac's lanes, runs `music-agent backfill --apply` and `traktor-nml apply`, then removes from `PLAYLIST` each track rekordbox holds in a lane |
 
 ## Deploy the VM side
 

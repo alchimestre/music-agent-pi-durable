@@ -47,19 +47,18 @@ def main() -> int:
 
 
 def clean_playlist(config: config_module.Config, source: str) -> None:
-    """Remove each track rekordbox holds at its Spotify length as a file in the lossless lane.
+    """Remove each track rekordbox holds at its Spotify length as a file in a lane, lossless or lossy.
 
-    Called only after traktor-nml took every lane file, so that file is in Traktor too. A lossy copy keeps
-    the track listed: the VM is still looking for a lossless one.
+    Called only after traktor-nml took every lane file, so that file is in Traktor too.
     """
     playlist = spotify_source.resolve(source)
     payload, records = spotify_source._source_snapshot(playlist)
     uris = {entry["idx"]: entry["uri"] for entry in payload["entries"]}
     rows, _vocabulary = library.read_database()
     collection = library.Library(rows, [])
-    lossless = config.lossless.resolve()
+    lanes = [config.lossless.resolve(), config.lossy.resolve()]
     held = {uris[record.idx]: record.label for record in records
-            if in_lane(collection.held(record.artist, record.title, record.duration_s), lossless)}
+            if in_lanes(collection.held(record.artist, record.title, record.duration_s), lanes)}
     if held:
         spotify_account.remove_tracks(playlist.uri, sorted(held))
     for uri, label in held.items():
@@ -67,8 +66,8 @@ def clean_playlist(config: config_module.Config, source: str) -> None:
     print(f"playlist: removed {len(held)}, {len(set(uris.values())) - len(held)} still listed")
 
 
-def in_lane(row: library.Held | None, lane: Path) -> bool:
-    return row is not None and bool(row.path) and Path(row.path).resolve().is_relative_to(lane)
+def in_lanes(row: library.Held | None, lanes: list[Path]) -> bool:
+    return row is not None and bool(row.path) and any(Path(row.path).resolve().is_relative_to(lane) for lane in lanes)
 
 
 def run(*command: str) -> bool:
