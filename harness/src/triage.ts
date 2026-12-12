@@ -12,7 +12,7 @@ const PICKS_PATH = process.env.CROSSROADS_PICKS ?? "crossroads-picks.jsonl";
 const PICK_KIND = "decision:review";
 const CHOICES = ["accept", "skip", "not_found"] as const;
 
-export const MODEL = { provider: "llamacpp", modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL" } as const;
+export const MODEL = { provider: "llamacpp", modelId: "qwen4-35b-a3b-custom-qwen4-35b-a3b-compact" } as const;
 export const DEFAULT_LLAMA_URL = "https://gpu-server:8080/v1";
 // Matches the server's context size; a larger value lets a long transcript overflow it.
 const CONTEXT_TOKENS = 131072;
